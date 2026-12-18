@@ -90,7 +90,16 @@ pub fn in_progress(repo: &gix::Repository) -> InProgress {
 
 pub fn info(repo: &gix::Repository, status: &Status) -> RepoInfo {
     let git_dir = repo.git_dir().to_owned();
+    let config = repo.config_snapshot();
+    let value = |key: &str| {
+        config
+            .string(key)
+            .map(|v| v.to_string())
+            .unwrap_or_default()
+    };
     RepoInfo {
+        user_name: value("user.name"),
+        user_email: value("user.email"),
         workdir: repo
             .workdir()
             .map_or_else(|| git_dir.clone(), Path::to_owned),

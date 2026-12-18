@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use thundergit_core::link::Waker;
+use thundergit_core::settings::{Settings, TerminalKind};
 use tokio::sync::oneshot;
 
 /// Starts a program without waiting for it. On Windows, without a console window.
@@ -125,13 +126,81 @@ pub fn open_file(editor: &str, path: &Path, dir: &Path) -> std::io::Result<()> {
     spawn(command)
 }
 
-/// Opens a terminal in the folder: the configured one, or the system's usual one.
-pub fn open_terminal(terminal: &str, dir: &Path) -> std::io::Result<()> {
-    if let Some(command) = user_command(terminal, dir, dir) {
+/// Git Bash, from the Git for Windows that `git_exe` belongs to (`…\Git\cmd\git.exe`,
+/// `…\Git\mingw64\bin\git.exe`), or from the usual install folders.
+pub fn git_bash(git_exe: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let resolved = if git_exe.is_absolute() {
+        Some(git_exe.to_owned())
+    } else {
+        which("git.exe")
+    };
+    let from_git = resolved.and_then(|exe| {
+        exe.ancestors()
+            .skip(1)
+            .take(4)
+            .map(|dir| dir.join("git-bash.exe"))
+            .find(|p| p.is_file())
+    });
+    from_git.or_else(|| {
+        ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|base| {
+                let base = PathBuf::from(base);
+                [
+                    base.join("Git").join("git-bash.exe"),
+                    base.join("Programs").join("Git").join("git-bash.exe"),
+                ]
+            })
+            .find(|p| p.is_file())
+    })
+}
+
+/// In a new console window (cmd's `start`), a program with its arguments.
+fn console(program: &str, args: &[&str], dir: &Path) -> std::io::Result<()> {
+    let mut command = Command::new("cmd");
+    command
+        .args(["/c", "start", "", program])
+        .args(args)
+        .current_dir(dir);
+    spawn(command)
+}
+
+/// Opens a terminal in the folder, the one chosen in the settings. `Auto` is Git Bash when it
+/// is there, as in SourceTree.
+pub fn open_terminal(settings: &Settings, git_exe: &Path, dir: &Path) -> std::io::Result<()> {
+    let kind = settings.terminal_kind;
+    if kind == TerminalKind::Custom
+        && let Some(command) = user_command(&settings.terminal, dir, dir)
+    {
         // A terminal needs its own window: no CREATE_NO_WINDOW here.
         return { command }.spawn().map(drop);
     }
     if cfg!(windows) {
+        if matches!(kind, TerminalKind::Auto | TerminalKind::GitBash)
+            && let Some(bash) = git_bash(git_exe)
+        {
+            let mut command = Command::new(bash);
+            command
+                .arg(format!("--cd={}", dir.display()))
+                .current_dir(dir);
+            return command.spawn().map(drop);
+        }
+        match kind {
+            TerminalKind::PowerShell => {
+                let program = if which("pwsh.exe").is_some() {
+                    "pwsh.exe"
+                } else {
+                    "powershell.exe"
+                };
+                return console(program, &["-NoExit"], dir);
+            }
+            TerminalKind::Cmd => return console("cmd.exe", &["/K"], dir),
+            _ => {}
+        }
         if which("wt.exe").is_some() {
             let mut command = Command::new("wt.exe");
             command.arg("-d").arg(dir);
@@ -173,6 +242,26 @@ pub fn pick_folder(
             dialog = dialog.set_directory(start);
         }
         let picked = dialog.pick_folder().await.map(|h| h.path().to_owned());
+        let _ = tx.send(picked);
+        waker();
+    });
+    rx
+}
+
+/// Asks for a file to open without blocking the window.
+pub fn pick_file(
+    runtime: &tokio::runtime::Handle,
+    waker: Waker,
+    extensions: &'static [&'static str],
+) -> oneshot::Receiver<Option<PathBuf>> {
+    let (tx, rx) = oneshot::channel();
+    runtime.spawn(async move {
+        let picked = rfd::AsyncFileDialog::new()
+            .add_filter(extensions.join(", "), extensions)
+            .add_filter("*", &["*"])
+            .pick_file()
+            .await
+            .map(|h| h.path().to_owned());
         let _ = tx.send(picked);
         waker();
     });

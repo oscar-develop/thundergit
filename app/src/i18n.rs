@@ -500,6 +500,77 @@ texts! {
     WORKSPACE = "Espacio de trabajo", "Espai de treball", "Workspace";
     ZOOM = "Tamaño", "Mida", "Size";
 }
+// Accounts, SSH keys, custom actions and the rest of what reaches outside the repository.
+texts! {
+    ACCOUNTS = "Cuentas", "Comptes", "Accounts";
+    SSH_KEYS = "Claves SSH", "Claus SSH", "SSH keys";
+    CUSTOM_ACTIONS = "Acciones", "Accions", "Actions";
+    ACCOUNTS_HELP = "Conecta tus cuentas de GitHub y GitLab (también GitHub Enterprise o un GitLab propio) con un token de acceso personal. Sirve para ver y clonar tus repositorios, crear repositorios nuevos, subir claves SSH y responder a git cuando pide usuario y contraseña de ese servidor. El token se guarda en el Administrador de credenciales de Windows, nunca en un archivo.", "Connecta els teus comptes de GitHub i GitLab (també GitHub Enterprise o un GitLab propi) amb un token d'accés personal. Serveix per veure i clonar els teus repositoris, crear-ne de nous, pujar claus SSH i respondre a git quan demana usuari i contrasenya d'aquest servidor. El token es desa a l'Administrador de credencials de Windows, mai en un fitxer.", "Connect your GitHub and GitLab accounts (GitHub Enterprise or your own GitLab too) with a personal access token. It is used to list and clone your repositories, create new ones, upload SSH keys and answer git when it asks for the user and password of that server. The token is kept in the Windows Credential Manager, never in a file.";
+    CHECK_ACCOUNT = "Comprobar", "Comprovar", "Check";
+    CLONE_WITH = "Clonar con", "Clonar amb", "Clone with";
+    ACCOUNT_OK = "Funciona. Conectado como", "Funciona. Connectat com a", "It works. Signed in as";
+    NO_ACCOUNTS = "No hay ninguna cuenta.", "No hi ha cap compte.", "There are no accounts.";
+    ADD_ACCOUNT = "Añadir cuenta", "Afegir compte", "Add account";
+    HOST = "Servidor", "Servidor", "Server";
+    HOST_HELP = "github.com y gitlab.com, o la dirección de tu servidor.", "github.com i gitlab.com, o l'adreça del teu servidor.", "github.com and gitlab.com, or your server's address.";
+    ACCESS_TOKEN = "Token de acceso personal", "Token d'accés personal", "Personal access token";
+    TOKEN_HELP = "Con permisos de repositorios, usuario y claves SSH.", "Amb permisos de repositoris, usuari i claus SSH.", "With repository, user and SSH key scopes.";
+    CREATE_TOKEN = "Crear un token", "Crear un token", "Create a token";
+    CONNECT = "Conectar", "Connectar", "Connect";
+    SSH_HELP = "Las claves de tu carpeta .ssh. Puedes crear una, copiar su parte pública, subirla a GitHub o GitLab, probar la conexión y elegir cuál usa git.", "Les claus de la teva carpeta .ssh. Pots crear-ne una, copiar-ne la part pública, pujar-la a GitHub o GitLab, provar la connexió i triar quina fa servir git.", "The keys in your .ssh folder. You can create one, copy its public part, upload it to GitHub or GitLab, test the connection and choose the one git uses.";
+    NO_SSH_KEYS = "No hay ninguna clave SSH.", "No hi ha cap clau SSH.", "There are no SSH keys.";
+    KEY_IN_USE = "La usa git", "La fa servir git", "Used by git";
+    COPY_PUBLIC_KEY = "Copiar clave pública", "Copiar clau pública", "Copy public key";
+    USE_FOR_GIT = "Usar con git", "Fer servir amb git", "Use with git";
+    TEST_CONNECTION = "Probar conexión", "Provar connexió", "Test connection";
+    ADD_TO_ACCOUNT = "Añadir a una cuenta", "Afegir a un compte", "Add to an account";
+    OPEN_KEYS_PAGE = "Copiar y abrir la página de claves de", "Copiar i obrir la pàgina de claus de", "Copy and open the keys page of";
+    COPIED = "Copiada", "Copiada", "Copied";
+    KEY_ADDED = "Clave añadida a", "Clau afegida a", "Key added to";
+    USE_DEFAULT_KEYS = "Volver a las claves por defecto", "Tornar a les claus per defecte", "Back to the default keys";
+    GENERATE_KEY = "Crear clave SSH", "Crear clau SSH", "Create SSH key";
+    TEST_DEFAULT = "Probar github.com", "Provar github.com", "Test github.com";
+    FILE_NAME = "Nombre del archivo", "Nom del fitxer", "File name";
+    KEY_COMMENT = "Comentario (normalmente tu email)", "Comentari (normalment el teu correu)", "Comment (usually your email)";
+    PASSPHRASE = "Frase de contraseña (opcional)", "Frase de contrasenya (opcional)", "Passphrase (optional)";
+    PASSPHRASE_AGAIN = "Repite la frase", "Repeteix la frase", "Repeat the passphrase";
+    PASSPHRASE_HELP = "Protege la clave si alguien copia el archivo. Cuando git la necesite, ThunderGit te la pedirá y puede recordarla en el Administrador de credenciales.", "Protegeix la clau si algú copia el fitxer. Quan git la necessiti, ThunderGit te la demanarà i la pot recordar a l'Administrador de credencials.", "It protects the key if someone copies the file. When git needs it, ThunderGit asks you and can remember it in the Credential Manager.";
+    PASSPHRASES_DIFFER = "Las frases no coinciden.", "Les frases no coincideixen.", "The passphrases don't match.";
+    ACTIONS_HELP = "Programas o scripts tuyos que aparecen en el menú de los commits y de los archivos. En los argumentos puedes usar estas variables:", "Programes o scripts teus que apareixen al menú dels commits i dels fitxers. Als arguments pots fer servir aquestes variables:", "Programs or scripts of yours that show up in the menu of commits and files. Their arguments can use these variables:";
+    PROGRAM = "Programa", "Programa", "Program";
+    ARGUMENTS = "Argumentos", "Arguments", "Arguments";
+    SHOW_OUTPUT = "Esperar y mostrar lo que escribe", "Esperar i mostrar el que escriu", "Wait and show what it writes";
+    ADD_ACTION = "Añadir acción", "Afegir acció", "Add action";
+    NEW_ACTION = "Acción nueva", "Acció nova", "New action";
+    TERMINAL_AUTO = "Automático (Git Bash si está)", "Automàtic (Git Bash si hi és)", "Automatic (Git Bash if present)";
+    TERMINAL_CUSTOM = "Otro", "Un altre", "Other";
+    NO_GIT_BASH = "No se encuentra Git Bash: se usará la terminal de Windows.", "No es troba Git Bash: es farà servir el terminal de Windows.", "Git Bash was not found: the Windows terminal is used.";
+    ACTION_FAILED = "La acción ha fallado", "L'acció ha fallat", "The action failed";
+    ACTION_OUTPUT = "Resultado de la acción", "Resultat de l'acció", "Output of the action";
+    APPLY_PATCH = "Aplicar parche…", "Aplicar pedaç…", "Apply patch…";
+    PATCH_FILE = "Archivo del parche", "Fitxer del pedaç", "Patch file";
+    PATCH_WORKING_TREE = "Cambiar los archivos", "Canviar els fitxers", "Change the files";
+    PATCH_INDEX = "Cambiar los archivos y prepararlos", "Canviar els fitxers i preparar-los", "Change the files and stage them";
+    PATCH_COMMIT = "Hacer commit de cada parche (git am)", "Fer commit de cada pedaç (git am)", "Commit each patch (git am)";
+    ADD_SUBMODULE = "Añadir submódulo…", "Afegir submòdul…", "Add submodule…";
+    SUBMODULE_PATH = "Carpeta dentro del repositorio", "Carpeta dins del repositori", "Folder inside the repository";
+    REMOVE_SUBMODULE = "Quitar submódulo", "Treure submòdul", "Remove submodule";
+    REMOVE_SUBMODULE_BODY = "Se quitará de .gitmodules y se borrará su carpeta. Los cambios quedan preparados para el commit.", "Es traurà de .gitmodules i se n'esborrarà la carpeta. Els canvis queden preparats per al commit.", "It is removed from .gitmodules and its folder is deleted. The changes are left staged for the commit.";
+    CREATE_PULL_REQUEST = "Crear pull request…", "Crear pull request…", "Create pull request…";
+    OPEN_IN_BROWSER = "Abrir en el navegador", "Obrir al navegador", "Open in browser";
+    NO_WEB_PAGE = "Este remoto no tiene página web", "Aquest remot no té pàgina web", "This remote has no web page";
+    REMOTE_REPOSITORIES = "Remotos", "Remots", "Remote";
+    LOCAL_REPOSITORIES = "Locales", "Locals", "Local";
+    NO_ACCOUNTS_HOME = "Añade una cuenta de GitHub o GitLab para ver aquí tus repositorios.", "Afegeix un compte de GitHub o GitLab per veure aquí els teus repositoris.", "Add a GitHub or GitLab account to see your repositories here.";
+    OPEN_ACCOUNTS = "Abrir Cuentas", "Obrir Comptes", "Open Accounts";
+    CREATE_REMOTE_REPO = "Crear repositorio remoto", "Crear repositori remot", "Create remote repository";
+    PRIVATE = "Privado", "Privat", "Private";
+    PUBLIC = "Público", "Públic", "Public";
+    LOAD_FAILED = "No se ha podido leer la lista", "No s'ha pogut llegir la llista", "Could not read the list";
+    COPY_CLONE_URL = "Copiar URL para clonar", "Copiar URL per clonar", "Copy clone URL";
+    ACTIONS_MENU = "Acciones", "Accions", "Actions";
+}
+
 #[cfg(test)]
 mod tests {
     use super::{number, set_lang};

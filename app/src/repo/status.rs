@@ -46,6 +46,8 @@ enum Row {
 }
 
 pub struct FileStatus {
+    /// Names of the user's actions, for the menu of a file.
+    actions: Vec<String>,
     pub selected: Option<(Side, String)>,
     staged_list: ListState,
     unstaged_list: ListState,
@@ -69,6 +71,7 @@ pub struct FileStatus {
 impl Default for FileStatus {
     fn default() -> Self {
         Self {
+            actions: Vec::new(),
             selected: None,
             staged_list: ListState::default(),
             unstaged_list: ListState::default(),
@@ -209,6 +212,12 @@ impl FileStatus {
             ui.ctx().copy_text(text);
         }
         self.rebuild(cx.settings.file_tree);
+        self.actions = cx
+            .settings
+            .custom_actions
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
         let p = palette(ui);
         Panel::bottom("commit-area")
             .resizable(true)
@@ -477,6 +486,19 @@ impl FileStatus {
         out.response.context_menu(|ui| {
             if let Some(e) = &menu_entry {
                 file_menu(ui, side, e, data, acts);
+                if !self.actions.is_empty() {
+                    ui.separator();
+                    for (index, name) in self.actions.iter().enumerate() {
+                        if ui.button(name).clicked() {
+                            acts.push(Action::Custom {
+                                index,
+                                sha: None,
+                                file: Some(e.path.clone()),
+                            });
+                            ui.close();
+                        }
+                    }
+                }
             }
         });
     }
@@ -498,9 +520,13 @@ impl FileStatus {
             .count();
         let conflicts = self.entries.iter().filter(|e| e.is_conflict()).count();
         ui.horizontal(|ui| {
-            let (name, email) = cx.tools.map_or((String::new(), String::new()), |t| {
-                (t.user_name.clone(), t.user_email.clone())
-            });
+            // The identity of this repository (its own, or the global one).
+            let (name, email) = match data.info.filter(|i| !i.user_name.is_empty()) {
+                Some(info) => (info.user_name.clone(), info.user_email.clone()),
+                None => cx.tools.map_or((String::new(), String::new()), |t| {
+                    (t.user_name.clone(), t.user_email.clone())
+                }),
+            };
             ui.label(RichText::new(tr(i18n::AUTHOR)).small().color(p.muted));
             let default = if name.is_empty() {
                 tr(i18n::NO_IDENTITY).to_owned()

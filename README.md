@@ -96,12 +96,26 @@ or theirs, or open your merge tool.
 
 <img alt="The conflict editor during a merge: the region in conflict with our version and theirs, and the result below" src="docs/readme/thundergit-conflict.png" width="100%">
 
+**GitHub and GitLab.** Add your accounts on github.com, gitlab.com, GitHub Enterprise or a GitLab of your own with a
+personal access token (ThunderGit opens the page that creates it, with the scopes already ticked). The Remote tab of the
+repository browser lists their repositories to clone them with HTTPS or SSH, and creates new ones. Any branch can open
+its pull request (merge request on GitLab) in the browser, and every remote and submodule its page. When git asks for
+the password of one of those servers, the account answers.
+
+**SSH keys.** Settings › SSH keys lists the keys in your `.ssh` folder with their fingerprints; creates new ones
+(ED25519 or RSA 4096, with a passphrase if you want); copies the public key, uploads it to your GitHub or GitLab account
+in one click, tests the connection (`ssh -T`) and chooses which key git uses.
+
+<img alt="Settings, SSH keys: a key with its fingerprint and the buttons to copy it, use it with git, test the connection and add it to an account" src="docs/readme/thundergit-accounts.png" width="100%">
+
 **And also.** Stashes (save with or without untracked files, apply, pop, drop, see their changes); tags (lightweight or
-annotated, pushed or not); remotes (add, edit, remove, fetch with prune); pull with merge or rebase; push several
-branches at once; submodules (update, sync, open in a tab); Git LFS (track, pull) and git-flow (init, start and finish
-features, releases and hotfixes); blame and the history of a file; a search of the whole history by message, author,
-content (`-S`/`-G`), path or hash; automatic fetch; repository settings (remotes, identity, local ignores, the config file
-itself); keyboard shortcuts (F1 lists them).
+annotated, pushed or not); remotes (add, edit, remove, fetch with prune, open on the web); pull with merge or rebase;
+push several branches at once; submodules (add, update, sync, remove, open in a tab); apply patches (to the files, staged,
+or committed with `git am`); Git LFS (track, pull) and git-flow (init, start and finish features, releases and hotfixes);
+blame and the history of a file; a search of the whole history by message, author, content (`-S`/`-G`), path or hash;
+automatic fetch; repository settings (remotes, identity, local ignores, the config file itself); the Terminal button
+opens Git Bash (or Windows Terminal, PowerShell, cmd), Explorer the repository's folder; your own actions with the
+selected commit, file and branch; dark and light themes; keyboard shortcuts (F1 lists them).
 
 ## Download
 
@@ -137,7 +151,8 @@ Lists and the history are drawn row by row, only the rows on screen, so their si
 ThunderGit never stores passwords of its own. git's credential helper (Git Credential Manager comes with Git for
 Windows) does its job as usual. When git or ssh need to ask you something (a user name, a token, an SSH key's
 passphrase), ThunderGit shows the question in its own dialog; it can remember the answer, only if you tick the box, in
-the Windows Credential Manager. Details in [SECURITY.md](SECURITY.md).
+the Windows Credential Manager. The tokens of your GitHub and GitLab accounts are kept there too, and nowhere else.
+Details in [SECURITY.md](SECURITY.md).
 
 ## Build from source
 

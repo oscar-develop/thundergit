@@ -10,10 +10,11 @@ use eframe::egui::{
     vec2,
 };
 use thundergit_core::Lang;
-use thundergit_core::settings::{Settings, ThemeChoice};
+use thundergit_core::settings::{Settings, TerminalKind, ThemeChoice};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::i18n::{self, tr};
+use crate::integrations::{self, Accounts, Services, SshKeys};
 use crate::shell::AppCx;
 use crate::theme::{self, Palette, palette, primary_button};
 use crate::update::{self, Checked, Install, Progress, Release};
@@ -21,6 +22,9 @@ use crate::update::{self, Checked, Install, Progress, Release};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     General,
+    Accounts,
+    Ssh,
+    Actions,
     Git,
     Appearance,
     About,
@@ -44,6 +48,8 @@ pub struct Preferences {
     updates: Updates,
     progress: Arc<Progress>,
     install: Install,
+    accounts: Accounts,
+    ssh: SshKeys,
 }
 
 impl Default for Preferences {
@@ -54,6 +60,8 @@ impl Default for Preferences {
             updates: Updates::Idle,
             progress: Arc::default(),
             install: Install::detect(),
+            accounts: Accounts::default(),
+            ssh: SshKeys::default(),
         }
     }
 }
@@ -158,10 +166,11 @@ impl Preferences {
         ui: &mut Ui,
         settings: &mut Settings,
         logo: Option<&TextureHandle>,
-        cx: &AppCx,
+        sv: &Services<'_>,
         git: &mut GitPrefs,
         close_app: &mut bool,
     ) {
+        let cx = sv.cx;
         ScrollArea::vertical()
             .id_salt("settings-page")
             .show(ui, |ui| {
@@ -175,6 +184,9 @@ impl Preferences {
                             for (section, name) in [
                                 (Section::General, i18n::GENERAL),
                                 (Section::Git, i18n::GIT),
+                                (Section::Accounts, i18n::ACCOUNTS),
+                                (Section::Ssh, i18n::SSH_KEYS),
+                                (Section::Actions, i18n::CUSTOM_ACTIONS),
                                 (Section::Appearance, i18n::APPEARANCE),
                                 (Section::About, i18n::ABOUT),
                             ] {
@@ -186,7 +198,10 @@ impl Preferences {
                         ui.add_space(16.0);
                         match self.section {
                             Section::General => general(ui, settings),
-                            Section::Git => git_section(ui, settings, git),
+                            Section::Accounts => self.accounts.ui(ui, settings, sv),
+                            Section::Ssh => self.ssh.ui(ui, settings, sv, &git.user_email),
+                            Section::Actions => integrations::custom_actions(ui, settings),
+                            Section::Git => git_section(ui, settings, git, &sv.git.exe),
                             Section::Appearance => appearance(ui, settings),
                             Section::About => self.about(ui, logo, cx, close_app),
                         }
@@ -382,7 +397,39 @@ pub struct GitPrefs {
     pub save_identity: bool,
 }
 
-fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs) {
+fn terminal_field(ui: &mut Ui, s: &mut Settings, git_exe: &std::path::Path) {
+    let p = palette(ui);
+    let bash = crate::system::git_bash(git_exe);
+    field(ui, tr(i18n::TERMINAL), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (kind, name) in [
+                (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
+                (TerminalKind::GitBash, "Git Bash"),
+                (TerminalKind::WindowsTerminal, "Windows Terminal"),
+                (TerminalKind::PowerShell, "PowerShell"),
+                (TerminalKind::Cmd, "cmd"),
+                (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
+            ] {
+                ui.selectable_value(&mut s.terminal_kind, kind, name);
+            }
+        });
+        if s.terminal_kind == TerminalKind::Custom {
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut s.terminal)
+                    .hint_text(tr(i18n::TERMINAL_HINT))
+                    .desired_width(420.0),
+            );
+        }
+        let note = match &bash {
+            Some(path) => format!("Git Bash: {}", path.display()),
+            None => tr(i18n::NO_GIT_BASH).to_owned(),
+        };
+        ui.label(RichText::new(note).small().color(p.muted));
+    });
+}
+
+fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs, git_exe: &std::path::Path) {
     let p = palette(ui);
     field(ui, tr(i18n::GIT_EXECUTABLE), |ui| {
         ui.add(
@@ -426,7 +473,6 @@ fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs) {
     });
     for (label, value, hint) in [
         (i18n::EDITOR, &mut s.editor, i18n::EDITOR_HINT),
-        (i18n::TERMINAL, &mut s.terminal, i18n::TERMINAL_HINT),
         (i18n::DIFF_TOOL, &mut s.diff_tool, i18n::TOOL_HINT),
         (i18n::MERGE_TOOL, &mut s.merge_tool, i18n::TOOL_HINT),
     ] {
@@ -438,6 +484,7 @@ fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs) {
             );
         });
     }
+    terminal_field(ui, s, git_exe);
     field(ui, tr(i18n::AUTO_FETCH), |ui| {
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(&mut s.auto_fetch_minutes).range(0..=240));

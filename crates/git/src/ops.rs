@@ -285,6 +285,31 @@ pub enum Op {
         rev: String,
         output: PathBuf,
     },
+    /// Applies a patch file (from `git format-patch` or `git diff`).
+    ApplyPatchFile {
+        file: PathBuf,
+        mode: PatchMode,
+    },
+    SubmoduleAdd {
+        url: String,
+        /// Folder inside the repository.
+        path: String,
+        branch: Option<String>,
+    },
+    /// Removes a submodule: its entry in `.gitmodules`, its folder and its copy in `.git/modules`.
+    SubmoduleRemove(String),
+}
+
+/// How a patch file is applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatchMode {
+    /// Changes the files of the working tree.
+    #[default]
+    WorkingTree,
+    /// Changes the files and stages them.
+    Index,
+    /// Commits each patch with its author and message (`git am`).
+    Commit,
 }
 
 impl Op {
@@ -302,6 +327,7 @@ impl Op {
                     ..
                 }
                 | Self::SubmoduleUpdate { .. }
+                | Self::SubmoduleAdd { .. }
                 | Self::LfsPull
         )
     }
@@ -340,7 +366,10 @@ impl Op {
             | Self::RemoveRemote(_) => "remote",
             Self::Fetch { .. } => "fetch",
             Self::Pull { .. } => "pull",
-            Self::SubmoduleUpdate { .. } | Self::SubmoduleSync => "submodule",
+            Self::SubmoduleUpdate { .. }
+            | Self::SubmoduleSync
+            | Self::SubmoduleAdd { .. }
+            | Self::SubmoduleRemove(_) => "submodule",
             Self::LfsTrack(_) | Self::LfsPull => "lfs",
             Self::FlowInit | Self::FlowStart { .. } | Self::FlowFinish { .. } => "flow",
             Self::ResolveOurs(_)
@@ -353,6 +382,11 @@ impl Op {
             Self::WriteConfig(_) | Self::SetConfig { .. } => "config",
             Self::Archive { .. } => "archive",
             Self::FormatPatch { .. } => "format-patch",
+            Self::ApplyPatchFile {
+                mode: PatchMode::Commit,
+                ..
+            } => "am",
+            Self::ApplyPatchFile { .. } => "apply",
         }
     }
 }
@@ -775,6 +809,28 @@ pub async fn run(op: &Op, cx: &OpContext<'_>) -> Result<String, GitError> {
             note(cx.ok(call).await?);
         }
         Op::SubmoduleSync => note(cx.ok(cx.call(["submodule", "sync", "--recursive"])).await?),
+        Op::SubmoduleAdd { url, path, branch } => {
+            let mut call = cx.call(["submodule", "add", "--progress"]);
+            if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
+                call = call.args(["-b", branch]);
+            }
+            note(cx.ok(call.arg("--").args([url, path])).await?);
+        }
+        Op::SubmoduleRemove(path) => {
+            let one = std::slice::from_ref(path);
+            note(
+                cx.ok(with_paths(cx.call(["submodule", "deinit", "-f"]), one))
+                    .await?,
+            );
+            note(cx.ok(with_paths(cx.call(["rm", "-f"]), one)).await?);
+            // git keeps the submodule's repository in .git/modules: unless it goes too, adding
+            // one at the same path later reuses the old one.
+            let modules = cx.git_dir.join("modules");
+            let kept = modules.join(path);
+            if !path.split(['/', '\\']).any(|part| part == "..") && kept.is_dir() {
+                tokio::fs::remove_dir_all(&kept).await?;
+            }
+        }
         Op::LfsTrack(pattern) => {
             note(cx.ok(cx.call(["lfs", "track", pattern.as_str()])).await?);
         }
@@ -887,6 +943,15 @@ pub async fn run(op: &Op, cx: &OpContext<'_>) -> Result<String, GitError> {
                 ]))
                 .await?,
             );
+        }
+        Op::ApplyPatchFile { file, mode } => {
+            let call = match mode {
+                // -3 would stage the result too.
+                PatchMode::WorkingTree => cx.call(["apply"]),
+                PatchMode::Index => cx.call(["apply", "--index", "-3"]),
+                PatchMode::Commit => cx.call(["am", "-3"]),
+            };
+            note(cx.ok(call.arg(file)).await?);
         }
         Op::FormatPatch { rev, output } => note(
             cx.ok(cx.call([

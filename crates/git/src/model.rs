@@ -59,6 +59,9 @@ pub struct RepoInfo {
     /// An `index.lock` is there: another git may be running, or one died halfway.
     pub index_locked: bool,
     pub shallow: bool,
+    /// `user.name` and `user.email` as git sees them here (local, global or system).
+    pub user_name: String,
+    pub user_email: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

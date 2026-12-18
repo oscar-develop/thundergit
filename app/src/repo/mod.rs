@@ -28,7 +28,7 @@ use thundergit_core::link::{Poll, RequestId, Waker};
 use thundergit_core::settings::Settings;
 use thundergit_git::detect::Tools;
 use thundergit_git::model::{InProgress, RefLabel, Refs, RepoInfo};
-use thundergit_git::ops::{FlowKind, Op};
+use thundergit_git::ops::{self, FlowKind, Op};
 use thundergit_git::progress::Progress;
 use thundergit_git::session::OpFailure;
 use thundergit_git::status::Status;
@@ -36,10 +36,10 @@ use thundergit_git::{Git, Oid, RepoCmd, RepoEvt, RepoSession, read};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::i18n::{self, tr};
-use crate::system;
 use crate::theme::{self, dialog, palette};
 use crate::widgets::confirm::Confirm;
 use crate::widgets::icons::{self, Icon};
+use crate::{hosting, integrations, system};
 
 /// The views of the workspace section of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +102,17 @@ pub enum Action {
     OpenSubmodule(String),
     SaveArchive(String),
     SavePatch(String),
+    /// Asks for a patch file, then how to apply it.
+    PickPatch,
+    OpenUrl(String),
+    /// Opens the page of a new pull request (merge request) from this branch.
+    PullRequest(String),
+    /// Runs the user's action number `index`, for a commit and a file when there are.
+    Custom {
+        index: usize,
+        sha: Option<String>,
+        file: Option<String>,
+    },
     Refresh,
     Notice(UiError),
 }
@@ -110,6 +121,7 @@ pub enum Action {
 #[derive(Debug)]
 pub enum Out {
     Error(UiError),
+    OpenUrl(String),
     OpenRepo(PathBuf),
     /// A commit message to remember for this repository.
     Remember(String),
@@ -131,6 +143,7 @@ pub struct Running {
 enum Picked {
     Archive(String),
     Patch(String),
+    PatchToApply,
 }
 
 /// Read-only data of the repository, lent to the views.
@@ -198,6 +211,10 @@ pub struct RepoTab {
     pub last_result: Option<(String, bool, Instant)>,
     /// Whether the refs have arrived once.
     refs_seen: bool,
+    /// A custom action running, with its name.
+    action_run: Option<(String, oneshot::Receiver<Result<String, String>>)>,
+    /// What the last custom action wrote, shown in a dialog.
+    action_output: Option<(String, Result<String, String>)>,
 }
 
 impl RepoTab {
@@ -238,6 +255,8 @@ impl RepoTab {
             quiet: HashSet::new(),
             after: HashMap::new(),
             picking: None,
+            action_run: None,
+            action_output: None,
             open_error: None,
             last_result: None,
             refs_seen: false,
@@ -298,15 +317,22 @@ impl RepoTab {
         if let Some((picked, rx)) = &mut self.picking {
             match rx.try_recv() {
                 Ok(path) => {
-                    let op = path.map(|output| match picked {
-                        Picked::Archive(rev) => Op::Archive {
+                    let op = path.and_then(|output| match picked {
+                        Picked::Archive(rev) => Some(Op::Archive {
                             rev: rev.clone(),
                             output,
-                        },
-                        Picked::Patch(rev) => Op::FormatPatch {
+                        }),
+                        Picked::Patch(rev) => Some(Op::FormatPatch {
                             rev: rev.clone(),
                             output,
-                        },
+                        }),
+                        Picked::PatchToApply => {
+                            self.dialog = Some(dialogs::Dialog::ApplyPatch {
+                                file: output,
+                                mode: ops::PatchMode::default(),
+                            });
+                            None
+                        }
                     });
                     self.picking = None;
                     if let Some(op) = op {
@@ -314,6 +340,17 @@ impl RepoTab {
                     }
                 }
                 Err(TryRecvError::Closed) => self.picking = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((name, rx)) = &mut self.action_run {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.action_output = Some((name.clone(), result));
+                    self.action_run = None;
+                    self.session.link.send(RepoCmd::Refresh);
+                }
+                Err(TryRecvError::Closed) => self.action_run = None,
                 Err(TryRecvError::Empty) => {}
             }
         }
@@ -473,9 +510,50 @@ impl RepoTab {
                 if quiet || failure.cancelled {
                     return;
                 }
+                // Stopping on conflicts is not an error: the banner offers to resolve, continue
+                // or abort, and the file status shows the files in conflict.
+                if stopped_on_conflicts(&failure) {
+                    self.overlay = None;
+                    self.view = View::Status;
+                    return;
+                }
                 self.failure = Some(failure);
             }
         }
+    }
+
+    /// The remote a branch belongs to: its upstream's, `origin`, or the only one.
+    fn remote_of(&self, branch: &str) -> Option<&thundergit_git::model::Remote> {
+        let upstream_remote = self
+            .refs
+            .branches
+            .iter()
+            .find(|b| b.name == branch)
+            .and_then(|b| b.upstream.as_deref())
+            .and_then(|u| u.split_once('/'))
+            .map(|(remote, _)| remote.to_owned());
+        let remotes = &self.refs.remotes;
+        upstream_remote
+            .and_then(|name| remotes.iter().find(|r| r.name == name))
+            .or_else(|| remotes.iter().find(|r| r.name == "origin"))
+            .or_else(|| remotes.first())
+    }
+
+    /// The web page of the repository's remote (the current branch's).
+    fn web_repo(&self) -> Option<hosting::WebRepo> {
+        let branch = self.info.as_ref().and_then(|i| i.head.branch.clone());
+        let remote = match branch {
+            Some(b) => self.remote_of(&b),
+            None => self.refs.remotes.first(),
+        }?;
+        hosting::WebRepo::from_remote(&remote.fetch_url)
+    }
+
+    /// The page that opens a pull request from `branch`.
+    fn pull_request_url(&self, branch: &str, settings: &Settings) -> Option<String> {
+        let web = hosting::WebRepo::from_remote(&self.remote_of(branch)?.fetch_url)?;
+        let kind = hosting::HostKind::guess(&web.host, &settings.accounts);
+        Some(web.pull_request(kind, branch))
     }
 
     /// Push of the current branch to its upstream, or to `origin` with `-u`.
@@ -648,6 +726,8 @@ impl RepoTab {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, cx: &RepoCx<'_>, acts: &mut Vec<Action>) {
+        let web = self.web_repo();
+        let current = self.info.as_ref().and_then(|i| i.head.branch.clone());
         let data = data!(self, cx.tools);
         let changes = self.status.entries.len();
         ui.horizontal(|ui| {
@@ -702,6 +782,46 @@ impl RepoTab {
                 acts.push(Action::Dialog(dialogs::Dialog::tag("HEAD".into())));
             }
             separator(ui);
+            ui.menu_button(tr(i18n::ACTIONS_MENU), |ui| {
+                if ui.button(tr(i18n::APPLY_PATCH)).clicked() {
+                    acts.push(Action::PickPatch);
+                    ui.close();
+                }
+                if ui.button(tr(i18n::ADD_SUBMODULE)).clicked() {
+                    acts.push(Action::Dialog(dialogs::Dialog::AddSubmodule {
+                        url: String::new(),
+                        path: String::new(),
+                        branch: String::new(),
+                    }));
+                    ui.close();
+                }
+                if let Some(web) = &web {
+                    ui.separator();
+                    if let Some(branch) = &current
+                        && ui.button(tr(i18n::CREATE_PULL_REQUEST)).clicked()
+                    {
+                        acts.push(Action::PullRequest(branch.clone()));
+                        ui.close();
+                    }
+                    if ui.button(tr(i18n::OPEN_IN_BROWSER)).clicked() {
+                        acts.push(Action::OpenUrl(web.page()));
+                        ui.close();
+                    }
+                }
+                if !cx.settings.custom_actions.is_empty() {
+                    ui.separator();
+                    for (index, action) in cx.settings.custom_actions.iter().enumerate() {
+                        if ui.button(&action.name).clicked() {
+                            acts.push(Action::Custom {
+                                index,
+                                sha: None,
+                                file: None,
+                            });
+                            ui.close();
+                        }
+                    }
+                }
+            });
             if let Some(tools) = cx.tools {
                 if tools.flow {
                     ui.menu_button(tr(i18n::GIT_FLOW), |ui| {
@@ -747,7 +867,11 @@ impl RepoTab {
                 tr(i18n::TERMINAL_HELP),
             )
             .clicked()
-                && let Err(e) = system::open_terminal(&cx.settings.terminal, &self.path)
+                && let Err(e) = system::open_terminal(
+                    cx.settings,
+                    &thundergit_git::detect::locate(&cx.settings.git_path),
+                    &self.path,
+                )
             {
                 acts.push(Action::Notice(UiError::new(
                     i18n::TERMINAL_FAILED,
@@ -927,6 +1051,42 @@ impl RepoTab {
         {
             acts.push(Action::Run(op));
         }
+        if let Some((name, result)) = &self.action_output {
+            let (ok, text) = match result {
+                Ok(t) => (true, t.trim().to_owned()),
+                Err(t) => (false, t.trim().to_owned()),
+            };
+            let mut close = false;
+            let modal = dialog(ctx, "action-output").show(ctx, |ui| {
+                ui.set_width(620.0);
+                let p = palette(ui);
+                let title = if ok {
+                    tr(i18n::ACTION_OUTPUT)
+                } else {
+                    tr(i18n::ACTION_FAILED)
+                };
+                ui.heading(format!("{title}: {name}"));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        let mut shown = text.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut shown)
+                                .font(theme::mono())
+                                .desired_width(f32::INFINITY)
+                                .text_color(if ok { p.ink } else { p.error }),
+                        );
+                    });
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui.add(theme::primary_button(ui, tr(i18n::CLOSE))).clicked();
+                });
+            });
+            if close || modal.should_close() {
+                self.action_output = None;
+            }
+        }
         if let Some(failure) = &self.failure {
             let mut close = false;
             let mut unlock = false;
@@ -1073,6 +1233,34 @@ impl RepoTab {
                 let rx = system::save_file(cx.runtime, Arc::clone(cx.waker), name, "patch");
                 self.picking = Some((Picked::Patch(rev), rx));
             }
+            Action::PickPatch => {
+                let rx = system::pick_file(cx.runtime, Arc::clone(cx.waker), &["patch", "diff"]);
+                self.picking = Some((Picked::PatchToApply, rx));
+            }
+            Action::OpenUrl(url) => self.out.push(Out::OpenUrl(url)),
+            Action::PullRequest(branch) => match self.pull_request_url(&branch, cx.settings) {
+                Some(url) => self.out.push(Out::OpenUrl(url)),
+                None => self
+                    .out
+                    .push(Out::Error(UiError::new(i18n::NO_WEB_PAGE, String::new()))),
+            },
+            Action::Custom { index, sha, file } => {
+                let Some(action) = cx.settings.custom_actions.get(index).cloned() else {
+                    return;
+                };
+                let head = self.info.as_ref();
+                let vars = integrations::ActionVars {
+                    repo: self.path.clone(),
+                    sha: sha
+                        .or_else(|| head.and_then(|i| i.head.id.map(|id| id.to_string())))
+                        .unwrap_or_default(),
+                    file: file.unwrap_or_default(),
+                    branch: head.and_then(|i| i.head.branch.clone()).unwrap_or_default(),
+                };
+                if let Some(rx) = integrations::run_action(cx.runtime, cx.waker, &action, &vars) {
+                    self.action_run = Some((action.name.clone(), rx));
+                }
+            }
             Action::Refresh => {
                 link.send(RepoCmd::Refresh);
                 self.history.reload(link);
@@ -1080,6 +1268,18 @@ impl RepoTab {
             Action::Notice(error) => self.out.push(Out::Error(error)),
         }
     }
+}
+
+/// Whether a merge, rebase, cherry-pick, revert, stash or patch stopped because of conflicts,
+/// leaving them to be resolved.
+fn stopped_on_conflicts(failure: &OpFailure) -> bool {
+    matches!(
+        failure.op,
+        "merge" | "rebase" | "cherry-pick" | "revert" | "pull" | "stash" | "am" | "continue"
+    ) && failure
+        .output
+        .lines()
+        .any(|l| l.starts_with("CONFLICT (") || l.contains("could not apply"))
 }
 
 /// The first characters of a hash; any other revision stays as it is.

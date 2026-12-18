@@ -883,3 +883,113 @@ fn a_session_refreshes_by_itself() {
     );
     drop(session);
 }
+
+#[test]
+fn patch_files_and_submodules() {
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        commit_file(p, "a.txt", "one\n", "First").await;
+        commit_file(p, "a.txt", "one\ntwo\n", "Second").await;
+        let patches = tempfile::tempdir().unwrap();
+        let file = patches.path().join("second.patch");
+        op(
+            p,
+            &Op::FormatPatch {
+                rev: "HEAD".into(),
+                output: patches.path().to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let made = std::fs::read_dir(patches.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::rename(made, &file).unwrap();
+        op(
+            p,
+            &Op::Reset {
+                target: "HEAD~1".into(),
+                mode: ResetMode::Hard,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Into the working tree only.
+        op(
+            p,
+            &Op::ApplyPatchFile {
+                file: file.clone(),
+                mode: ops::PatchMode::WorkingTree,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(p.join("a.txt")).unwrap(),
+            "one\ntwo\n"
+        );
+        let st = status::read(&git(), p).await.unwrap();
+        assert!(st.staged().next().is_none());
+        sh(p, &["checkout", "--", "a.txt"]).await;
+
+        // Staged.
+        op(
+            p,
+            &Op::ApplyPatchFile {
+                file: file.clone(),
+                mode: ops::PatchMode::Index,
+            },
+        )
+        .await
+        .unwrap();
+        let st = status::read(&git(), p).await.unwrap();
+        assert_eq!(st.staged().count(), 1);
+        sh(p, &["reset", "-q", "--hard"]).await;
+
+        // Committed with its message.
+        op(
+            p,
+            &Op::ApplyPatchFile {
+                file,
+                mode: ops::PatchMode::Commit,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(head_summary(p).trim(), "Second");
+
+        // A submodule from another local repository, then removed.
+        let other = new_repo().await;
+        commit_file(other.path(), "lib.txt", "lib\n", "Lib").await;
+        let url = other.path().display().to_string().replace('\\', "/");
+        let added = git()
+            .ok(
+                p,
+                Call::new([
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    url.as_str(),
+                    "vendor/lib",
+                ]),
+            )
+            .await;
+        added.unwrap();
+        assert!(p.join("vendor/lib/lib.txt").is_file());
+        sh(p, &["commit", "-q", "-m", "Add lib"]).await;
+        op(p, &Op::SubmoduleRemove("vendor/lib".into()))
+            .await
+            .unwrap();
+        assert!(!p.join("vendor/lib").exists());
+        assert!(!p.join(".git/modules/vendor/lib").exists());
+        let gitmodules = std::fs::read_to_string(p.join(".gitmodules")).unwrap_or_default();
+        assert!(!gitmodules.contains("vendor/lib"));
+    });
+}

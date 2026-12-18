@@ -27,6 +27,11 @@ ask for a user name, token or passphrase, the question goes to a ThunderGit dial
 accepts ThunderGit's own helper process (127.0.0.1, random port, one-time token). An answer is kept only if you tick
 "remember", and then only in the Windows Credential Manager.
 
+The personal access token of a GitHub or GitLab account you add in Settings › Accounts is checked against that
+service, then kept only in the Windows Credential Manager; removing the account deletes it. It is sent only to that
+service's API over HTTPS and, when git asks for that server's password, to git. New SSH keys are created in your
+`.ssh` folder by Git for Windows' `ssh-keygen`; ThunderGit never reads or sends a private key.
+
 ## Fake downloads
 
 ThunderGit is only distributed from this repository's [Releases](https://github.com/oscar-develop/thundergit/releases) and

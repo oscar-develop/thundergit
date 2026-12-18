@@ -10,7 +10,7 @@ use eframe::egui::{
 use thundergit_core::link::UiLink;
 use thundergit_core::settings::Settings;
 use thundergit_git::model::{Branch, RemoteBranch};
-use thundergit_git::ops::{FlowKind, MergeMode, Op, ResetMode, TodoAction, TodoItem};
+use thundergit_git::ops::{FlowKind, MergeMode, Op, PatchMode, ResetMode, TodoAction, TodoItem};
 use thundergit_git::status::Status;
 use thundergit_git::{Oid, RepoCmd, RepoEvt};
 
@@ -149,6 +149,15 @@ pub enum Dialog {
     },
     LfsTrack {
         pattern: String,
+    },
+    ApplyPatch {
+        file: std::path::PathBuf,
+        mode: PatchMode,
+    },
+    AddSubmodule {
+        url: String,
+        path: String,
+        branch: String,
     },
     Settings(Box<RepoSettings>),
     Interactive {
@@ -1031,6 +1040,75 @@ pub fn show(
             );
             if let Outcome::Accept = outcome {
                 acts.push(Action::Run(Op::LfsTrack(pattern.trim().to_owned())));
+            }
+            outcome
+        }
+        Dialog::ApplyPatch { file, mode } => {
+            let outcome = form(
+                ctx,
+                "apply-patch",
+                tr(i18n::APPLY_PATCH),
+                tr(i18n::APPLY_PATCH).trim_end_matches('…'),
+                480.0,
+                |ui| {
+                    ui.label(RichText::new(tr(i18n::PATCH_FILE)).color(palette(ui).muted));
+                    ui.label(file.display().to_string());
+                    ui.add_space(8.0);
+                    for (value, text) in [
+                        (PatchMode::WorkingTree, i18n::PATCH_WORKING_TREE),
+                        (PatchMode::Index, i18n::PATCH_INDEX),
+                        (PatchMode::Commit, i18n::PATCH_COMMIT),
+                    ] {
+                        ui.radio_value(mode, value, tr(text));
+                    }
+                    file.is_file()
+                },
+            );
+            if let Outcome::Accept = outcome {
+                acts.push(Action::Run(Op::ApplyPatchFile {
+                    file: file.clone(),
+                    mode: *mode,
+                }));
+            }
+            outcome
+        }
+        Dialog::AddSubmodule { url, path, branch } => {
+            let outcome = form(
+                ctx,
+                "add-submodule",
+                tr(i18n::ADD_SUBMODULE),
+                tr(i18n::ADD),
+                480.0,
+                |ui| {
+                    field(
+                        ui,
+                        tr(i18n::SOURCE_URL),
+                        url,
+                        "https://github.com/owner/repo.git",
+                    );
+                    let guessed = thundergit_git::ops::name_from_url(url);
+                    let hint = if guessed.is_empty() {
+                        "vendor/lib".to_owned()
+                    } else {
+                        guessed
+                    };
+                    field(ui, tr(i18n::SUBMODULE_PATH), path, &hint);
+                    field(ui, tr(i18n::BRANCH), branch, tr(i18n::OPTIONAL));
+                    let bad_path = path.split(['/', '\\']).any(|p| p == "..")
+                        || std::path::Path::new(path.trim()).is_absolute();
+                    !url.trim().is_empty() && !bad_path
+                },
+            );
+            if let Outcome::Accept = outcome {
+                let mut dest = path.trim().replace('\\', "/");
+                if dest.is_empty() {
+                    dest = thundergit_git::ops::name_from_url(url);
+                }
+                acts.push(Action::Run(Op::SubmoduleAdd {
+                    url: url.trim().to_owned(),
+                    path: dest,
+                    branch: Some(branch.trim().to_owned()).filter(|b| !b.is_empty()),
+                }));
             }
             outcome
         }

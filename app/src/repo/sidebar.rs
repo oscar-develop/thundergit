@@ -10,6 +10,7 @@ use thundergit_git::model::{Branch, RemoteBranch};
 use thundergit_git::ops::Op;
 
 use super::{Action, Data, View, dialogs};
+use crate::hosting::WebRepo;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
 use crate::widgets::icons::{self, Icon};
@@ -414,6 +415,27 @@ impl Sidebar {
                                     acts.push(Action::Reveal(sub.path.clone()));
                                     ui.close();
                                 }
+                                if let Some(web) = WebRepo::from_remote(&sub.url)
+                                    && ui.button(tr(i18n::OPEN_IN_BROWSER)).clicked()
+                                {
+                                    acts.push(Action::OpenUrl(web.page()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button(tr(i18n::REMOVE_SUBMODULE)).clicked() {
+                                    acts.push(Action::Ask {
+                                        title: tr(i18n::REMOVE_SUBMODULE).to_owned(),
+                                        body: format!(
+                                            "{}\n\n{}",
+                                            tr(i18n::REMOVE_SUBMODULE_BODY),
+                                            sub.path
+                                        ),
+                                        button: tr(i18n::REMOVE).to_owned(),
+                                        op: Op::SubmoduleRemove(sub.path.clone()),
+                                        typed: None,
+                                    });
+                                    ui.close();
+                                }
                             });
                         }
                     }
@@ -559,6 +581,9 @@ fn branch_menu(ui: &mut Ui, b: &Branch, data: &Data<'_>, acts: &mut Vec<Action>)
             acts,
             Action::Dialog(dialogs::Dialog::push_branch(data, &name)),
         );
+    }
+    if !data.refs.remotes.is_empty() && ui.button(tr(i18n::CREATE_PULL_REQUEST)).clicked() {
+        close_with(ui, acts, Action::PullRequest(name.clone()));
     }
     if ui.button(tr(i18n::SET_UPSTREAM)).clicked() {
         close_with(ui, acts, Action::Dialog(dialogs::Dialog::upstream(data, b)));
@@ -748,6 +773,11 @@ fn remote_menu(ui: &mut Ui, name: &str, url: &str, acts: &mut Vec<Action>) {
     if ui.button(tr(i18n::COPY_URL)).clicked() {
         ui.ctx().copy_text(url.to_owned());
         ui.close();
+    }
+    if let Some(web) = WebRepo::from_remote(url)
+        && ui.button(tr(i18n::OPEN_IN_BROWSER)).clicked()
+    {
+        close_with(ui, acts, Action::OpenUrl(web.page()));
     }
     ui.separator();
     if ui.button(tr(i18n::REMOVE_REMOTE)).clicked() {

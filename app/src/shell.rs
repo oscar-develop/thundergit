@@ -26,7 +26,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::gallery::Gallery;
 use crate::home::{Home, HomeOut};
+use crate::hosting::{self, Asked};
 use crate::i18n::{self, tr};
+use crate::integrations::Services;
 use crate::perf::Perf;
 use crate::preferences::{GitPrefs, Preferences, Section};
 use crate::repo::{Out, RepoCx, RepoTab, View};
@@ -72,6 +74,8 @@ struct Asking {
 
 pub struct Shell {
     storage: Option<Storage>,
+    /// The system keyring: the tokens of the accounts.
+    pub secrets: Arc<dyn SecretStore>,
     pub cx: AppCx,
     _runtime: Option<tokio::runtime::Runtime>,
     pub settings: Settings,
@@ -107,6 +111,8 @@ pub struct Shell {
     gallery: Option<Gallery>,
     /// The `git_path` setting the current `git` was built with.
     git_path_used: String,
+    /// Web pages the tabs asked to open.
+    urls: Vec<String>,
 }
 
 impl Shell {
@@ -125,7 +131,7 @@ impl Shell {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let storage = Storage::start(config_dir, secrets, Arc::clone(&waker))?;
+        let storage = Storage::start(config_dir, Arc::clone(&secrets), Arc::clone(&waker))?;
         storage.link.send(StorageCmd::Load {
             first_lang: system_lang(),
         });
@@ -144,6 +150,7 @@ impl Shell {
         let git = build_git(&settings, &askpass_env);
         let mut shell = Self {
             storage: Some(storage),
+            secrets,
             cx: AppCx {
                 runtime: runtime.handle().clone(),
                 waker,
@@ -181,6 +188,7 @@ impl Shell {
             saved_session: None,
             gallery: None,
             git_path_used: String::new(),
+            urls: Vec::new(),
         };
         shell.home.logo = shell.logo.clone();
         shell.detect_tools();
@@ -320,7 +328,22 @@ impl Shell {
         if self.asking.is_none()
             && let Some(prompt) = self.queue.pop_front()
         {
-            let key = secret_key(&prompt.text);
+            // Questions for the host of an account are answered with its user and its token.
+            let account = hosting::prompt_host(&prompt.text).and_then(|(asked, host)| {
+                self.settings
+                    .accounts
+                    .iter()
+                    .find(|a| hosting::clean_host(&a.host) == host)
+                    .map(|a| (asked, a.clone()))
+            });
+            if let Some((Asked::User, account)) = &account {
+                let _ = prompt.reply.send(Some(Secret::new(account.user.clone())));
+                return;
+            }
+            let key = match &account {
+                Some((_, account)) => account.secret_key(),
+                None => secret_key(&prompt.text),
+            };
             let recently = self
                 .answered
                 .get(&key)
@@ -565,6 +588,7 @@ impl Shell {
                 match out {
                     Out::Error(error) => self.notices.error(error),
                     Out::OpenRepo(path) => open.push(path),
+                    Out::OpenUrl(url) => self.urls.push(url),
                     Out::Remember(message) => {
                         if let Some(entry) = self.repos.iter_mut().find(|r| r.path == tab.path) {
                             entry.remember_message(&message);
@@ -620,6 +644,7 @@ impl Shell {
                     }
                 }
                 HomeOut::Error(error) => self.notices.error(error),
+                HomeOut::OpenAccounts => self.prefs.show_section(Section::Accounts),
             }
         }
         if changed {
@@ -646,6 +671,9 @@ impl Shell {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        for url in self.urls.drain(..) {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
         self.dropped(&ctx);
         self.shortcuts(&ctx);
         self.status_bar(ui);
@@ -915,6 +943,7 @@ impl Shell {
                         &mut self.settings,
                         &self.git,
                         &self.cx,
+                        &self.secrets,
                     );
                     self.home_outputs(outs);
                 }
@@ -1168,11 +1197,16 @@ impl Shell {
         let ctx = &ui.ctx().clone();
         let before = self.settings.clone();
         let mut close_app = false;
+        let services = Services {
+            cx: &self.cx,
+            secrets: &self.secrets,
+            git: &self.git,
+        };
         self.prefs.page(
             ui,
             &mut self.settings,
             self.logo.as_ref(),
-            &self.cx,
+            &services,
             &mut self.git_prefs,
             &mut close_app,
         );
@@ -1534,10 +1568,12 @@ mod tests {
         assert!(buttons >= 2, "the merge dialog didn't open");
         h.get_all_by_label(tr(i18n::MERGE)).last().unwrap().click();
         settle(&mut h, |s| {
-            tab(s).status.conflicts().count() == 1 && tab(s).failure.is_some()
+            tab(s).status.conflicts().count() == 1 && !tab(s).busy()
         });
-        // The failure shows git's own output; it is closed to go on.
-        h.state_mut().as_mut().unwrap().tabs[0].failure = None;
+        // Stopping on conflicts is not an error: no dialog, straight to the files.
+        let shell = h.state().as_ref().unwrap();
+        assert!(tab(shell).failure.is_none());
+        assert!(matches!(tab(shell).view, View::Status));
 
         h.state_mut().as_mut().unwrap().tabs[0].open_conflict("config.toml");
         h.run_steps(10);

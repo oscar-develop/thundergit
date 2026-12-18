@@ -55,6 +55,8 @@ pub fn lane_color(index: u8, p: &Palette) -> Color32 {
 
 pub struct History {
     pub query: LogQuery,
+    /// Names of the user's actions, for the menu of a commit.
+    actions: Vec<String>,
     pub rows: Vec<CommitRow>,
     pub graph: Vec<GraphRow>,
     pub done: bool,
@@ -75,6 +77,7 @@ pub struct History {
 impl History {
     pub fn new() -> Self {
         Self {
+            actions: Vec::new(),
             query: LogQuery {
                 all: true,
                 remotes: true,
@@ -198,6 +201,11 @@ impl History {
         link: &UiLink<RepoCmd, RepoEvt>,
         acts: &mut Vec<Action>,
     ) {
+        self.actions = settings
+            .custom_actions
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
         let p = palette(ui);
         // Filters.
         ui.horizontal(|ui| {
@@ -619,8 +627,21 @@ impl History {
             ui.close();
         }
         if ui.button(tr(i18n::ARCHIVE)).clicked() {
-            acts.push(Action::SaveArchive(hash));
+            acts.push(Action::SaveArchive(hash.clone()));
             ui.close();
+        }
+        if !self.actions.is_empty() {
+            ui.separator();
+            for (index, name) in self.actions.iter().enumerate() {
+                if ui.button(name).clicked() {
+                    acts.push(Action::Custom {
+                        index,
+                        sha: Some(hash.clone()),
+                        file: None,
+                    });
+                    ui.close();
+                }
+            }
         }
     }
 

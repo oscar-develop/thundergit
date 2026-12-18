@@ -86,3 +86,44 @@ both sides decode, and binaries are only named.
 character the interface writes has a glyph.
 
 **Settings open as a tab**, as in ThunderDB, so they can stay open next to a repository.
+
+## Accounts and SSH
+
+**Accounts use a personal access token, not OAuth.** OAuth needs an application registered with each service (and one per
+GitHub Enterprise or self-hosted GitLab) and a client secret that a desktop program can't keep secret. A token works
+with github.com, gitlab.com and any server of one's own, and the user decides its scopes and its expiry on the
+service's own page, which ThunderGit opens with the scopes it needs already ticked.
+
+**Adding an account is the user's "remember".** The token is checked against the service (`/user`) and only then saved,
+in the system keyring under `account:<provider>:<host>:<user>`; the settings file has the account without the token.
+Removing the account deletes the token. When git asks for the user or the password of that host over HTTPS (because no
+credential helper answered), ThunderGit answers with the account's login and token, with the same 90-second rule as
+any other saved answer.
+
+**SSH keys are made and tried with Git for Windows' own OpenSSH** (`usr\bin\ssh-keygen.exe`, `usr\bin\ssh.exe`), the
+one git runs, so a key that works in Settings works for git. The Windows OpenSSH agent is not used: Git's ssh can't talk
+to it. A passphrase is asked through ThunderGit's dialog (`SSH_ASKPASS`) and can be remembered in the keyring.
+
+**The passphrase of a new key goes to ssh-keygen as `-N`.** ssh-keygen only reads it from a terminal or from its
+arguments. The process lives a fraction of a second and its arguments are visible only to the same user and to
+administrators.
+
+**"Use with git" sets the global `core.sshCommand`** to `ssh -i "<key>" -o IdentitiesOnly=yes`, which is what git
+documents for choosing a key; "Back to the default keys" unsets it. Nothing is written to `~/.ssh/config`, which is the
+user's.
+
+**Pull requests open in the browser.** The page of a new pull request (merge request on GitLab, Bitbucket's too) is
+built from the remote's URL; a form inside ThunderGit would duplicate the service's own, with its reviewers, labels and
+templates.
+
+## Terminal and actions
+
+**The Terminal button opens Git Bash when Git for Windows has it**, as SourceTree does, found next to the git in use
+(`…\Git\git-bash.exe`). Windows Terminal, PowerShell, cmd or a command of one's own can be chosen in Settings › Git.
+
+**Custom actions run without a shell.** The program and its arguments, with `$REPO`, `$SHA`, `$FILE` and `$BRANCH`
+replaced word by word, so a file name with spaces or quotes can't become another command. A `.cmd` or `.ps1` can be the
+program when shell features are wanted.
+
+**Applying a patch to the working tree uses `git apply` without `-3`**: the three-way fallback would also stage the
+result. "Change the files and stage them" uses `--index -3` and "Commit each patch" `git am -3`.

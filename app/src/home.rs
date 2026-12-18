@@ -13,6 +13,7 @@ use eframe::egui::{
 use thundergit_core::UiError;
 use thundergit_core::link::Waker;
 use thundergit_core::repos::RepoEntry;
+use thundergit_core::secrets::SecretStore;
 use thundergit_core::settings::Settings;
 use thundergit_git::cli::{Call, OnProgress};
 use thundergit_git::ops::{self, CloneOptions};
@@ -22,6 +23,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::{self, tr};
+use crate::integrations::Services;
+use crate::remote_repos::{RemoteOut, RemoteRepos};
 use crate::system;
 use crate::theme::{self, dialog, palette};
 use crate::widgets::icons;
@@ -51,6 +54,8 @@ pub enum HomeOut {
     Rename(PathBuf, String),
     SetFolder(PathBuf, String),
     Error(UiError),
+    /// Opens the Accounts section of the settings.
+    OpenAccounts,
 }
 
 pub struct CloneForm {
@@ -103,6 +108,9 @@ pub struct Home {
     removing: Option<PathBuf>,
     /// Drawn next to the title.
     pub logo: Option<egui::TextureHandle>,
+    /// Showing the repositories of the accounts instead of the saved ones.
+    pub remote_tab: bool,
+    pub remote: RemoteRepos,
 }
 
 pub fn default_clone_dir(settings: &Settings) -> String {
@@ -341,7 +349,7 @@ impl Home {
             || self.init.as_ref().is_some_and(|i| i.running.is_some())
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -350,6 +358,7 @@ impl Home {
         settings: &mut Settings,
         git: &Arc<Git>,
         cx: &crate::shell::AppCx,
+        secrets: &Arc<dyn SecretStore>,
     ) -> Vec<HomeOut> {
         let logo = self.logo.clone();
         let logo = logo.as_ref();
@@ -364,7 +373,10 @@ impl Home {
                         ui.image((logo.id(), vec2(34.0, 34.0)));
                     }
                     ui.label(RichText::new(tr(i18n::REPOSITORIES)).size(22.0).strong());
-                    ui.add_space(16.0);
+                    ui.add_space(12.0);
+                    ui.selectable_value(&mut self.remote_tab, false, tr(i18n::LOCAL_REPOSITORIES));
+                    ui.selectable_value(&mut self.remote_tab, true, tr(i18n::REMOTE_REPOSITORIES));
+                    ui.add_space(12.0);
                     ui.add(
                         TextEdit::singleline(&mut self.filter)
                             .hint_text(tr(i18n::SEARCH_REPOSITORIES))
@@ -393,6 +405,24 @@ impl Home {
                     });
                 });
                 ui.add_space(12.0);
+                if self.remote_tab {
+                    let services = Services { cx, secrets, git };
+                    let mut asked = Vec::new();
+                    self.remote.ui(ui, settings, &services, &mut asked);
+                    for ask in asked {
+                        match ask {
+                            RemoteOut::Clone(url) => {
+                                self.new_clone(settings);
+                                if let Some(form) = &mut self.clone {
+                                    form.name = ops::name_from_url(&url);
+                                    form.url = url;
+                                }
+                            }
+                            RemoteOut::OpenAccounts => out.push(HomeOut::OpenAccounts),
+                        }
+                    }
+                    return;
+                }
                 if repos.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(60.0);
@@ -463,7 +493,7 @@ impl Home {
                                     }
                                     if ui.button(tr(i18n::TERMINAL)).clicked() {
                                         if let Err(e) =
-                                            system::open_terminal(&settings.terminal, &entry.path)
+                                            system::open_terminal(settings, &git.exe, &entry.path)
                                         {
                                             out.push(HomeOut::Error(UiError::new(
                                                 i18n::TERMINAL_FAILED,
