@@ -1,0 +1,88 @@
+# Design decisions
+
+Choices that were not obvious, with the reason for each. When one changes, update its entry instead of adding a new
+one that contradicts it.
+
+## Engine
+
+**gix reads, the `git` command line writes.** History, refs, commit details and blobs are read with gix, in process,
+which is what makes the first rows of a 20,000-commit history arrive in about 1.5 ms. Everything that changes the
+repository (commit, merge, rebase, push, stash…) runs the user's own `git` executable: hooks, signing, credential
+helpers, LFS filters, `includeIf` configuration and every other piece of the user's setup then behave exactly as they
+do in a terminal, and nothing can corrupt a repository because two implementations disagree.
+
+**Status, ahead/behind, diffs and blame also come from the command line.** `git status --porcelain=v2` honours the
+fsmonitor, untracked cache, sparse checkout and submodule settings, and it is already fast (55 ms for 20,000 files);
+re-implementing it would add risk for no gain. The same applies to `git diff` (rename detection, `diff.*`
+configuration, textconv) and `git blame`.
+
+**gix is reopened for every read.** A `gix::Repository` caches the ref and object state it saw when it was opened. The
+session reopens it per request (a few hundred microseconds) so that a read after a write, or after a change made
+outside ThunderGit, never sees stale data.
+
+**Date order follows commit time; topological order is gix's.** "By date" sorts by committer time, newest first, the
+same as SourceTree's default. "Topological" keeps every parent below its children.
+
+**The graph does not compact lanes.** A lane freed by a merge is reused by the next branch that needs one, but lanes are
+never shifted left to close gaps: shifting would make long diagonal lines and change the position of rows already on
+screen while the history is still arriving.
+
+**The search results have no graph.** They are a filtered set of commits; drawing lanes between commits that are not
+adjacent in the history would be misleading.
+
+**One write queue per repository.** Operations of a tab run one after another in the order asked; reads keep going
+meanwhile. A new request of the same kind of read (log, search, details, diff, blame) cancels the previous one.
+
+**Every git call gets `GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`, `core.quotepath=false` and `color.ui=false`.** git
+never waits on a console nobody can see, merges and reverts take their default message, and paths come back as UTF-8.
+On Windows the process is created with `CREATE_NO_WINDOW`.
+
+## Credentials
+
+**ThunderGit stores no passwords of its own.** git's credential helper (Git Credential Manager on Windows) is used as
+configured. When git or ssh need to ask something, `GIT_ASKPASS` and `SSH_ASKPASS` point to ThunderGit's own executable,
+which forwards the question over a local TCP connection (127.0.0.1, random port, one-time token) to the window, where a
+dialog asks the user. Only when the user ticks "remember" is the answer saved, in the system keyring (Windows Credential
+Manager), keyed by git's question. A saved answer is given at most once every 90 seconds: if git asks again right away,
+the saved one was wrong and the user is asked.
+
+**TCP rather than a named pipe.** It works the same on every platform and needs no `unsafe`; the token keeps other local
+programs from answering.
+
+## Operations
+
+**The interactive rebase writes its own to-do list.** `GIT_SEQUENCE_EDITOR` points to ThunderGit's executable with
+`--sequence-editor <file>`, which copies the list the user arranged over git's. New messages for reword and squash are
+applied with `exec git commit --amend -F <file>` lines after the commit, so git never opens an editor.
+
+**Discard restores from the index.** Discarding a file in the unstaged list throws away only what is not staged; the
+Discard dialog of the toolbar unstages the chosen files first, so they go back to HEAD. Untracked files are deleted
+(with a confirmation that says so).
+
+**A plain stash pop does not restore what was staged.** That is git's default (`--index` is not passed), and it never
+fails because of the index.
+
+**Patches without context lines are applied with `--unidiff-zero`.** Staging single lines out of a diff read with zero
+context needs it; with context it is not passed.
+
+**Dangerous operations go through confirmations.** Force push is always `--force-with-lease`, and both it and a hard
+reset ask for a typed confirmation. Deleting branches, tags or remotes, dropping stashes and discarding changes ask
+first. Hooks always run: there is no option to skip them, and when one fails its whole output is shown.
+
+**A stale `index.lock` is reported, never removed silently.** A banner explains it, and removing it is a button with a
+confirmation, because another git may really be running.
+
+## Interface
+
+**Syntax highlighting uses syntect's parser and our own colours.** Tokens are classified into a few kinds (comment,
+string, number, keyword, type, function, constant) and painted with the palette of the theme, so highlighting follows
+light and dark themes and stays readable with the diff's backgrounds. It runs in the background and is skipped for
+files over 20,000 lines.
+
+**Huge diffs are cut.** A diff over 8 MB or 60,000 lines shows its start and says so; images are shown before/after when
+both sides decode, and binaries are only named.
+
+**The proportional font falls back to the monospace one** for arrows, triangles and dots, and a test checks that every
+character the interface writes has a glyph.
+
+**Settings open as a tab**, as in ThunderDB, so they can stay open next to a repository.

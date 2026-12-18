@@ -1,0 +1,1183 @@
+//! One open repository: its tab, with the toolbar, the sidebar, the three views (file status,
+//! history and search) and the dialogs of every operation.
+//!
+//! Everything git does happens in the engine's session; here the events are read within a time
+//! budget and turned into state. The views never wait: they send a command and draw what they
+//! have until the answer comes.
+
+pub mod blame;
+pub mod conflict;
+pub mod dialogs;
+pub mod diff_view;
+pub mod history;
+pub mod search;
+pub mod sidebar;
+pub mod status;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, CentralPanel, Context, Frame, Key, Layout, Margin, Modifiers, Panel, RichText, Ui,
+    vec2,
+};
+use thundergit_core::UiError;
+use thundergit_core::link::{Poll, RequestId, Waker};
+use thundergit_core::settings::Settings;
+use thundergit_git::detect::Tools;
+use thundergit_git::model::{InProgress, RefLabel, Refs, RepoInfo};
+use thundergit_git::ops::{FlowKind, Op};
+use thundergit_git::progress::Progress;
+use thundergit_git::session::OpFailure;
+use thundergit_git::status::Status;
+use thundergit_git::{Git, Oid, RepoCmd, RepoEvt, RepoSession, read};
+use tokio::sync::oneshot::{self, error::TryRecvError};
+
+use crate::i18n::{self, tr};
+use crate::system;
+use crate::theme::{self, dialog, palette};
+use crate::widgets::confirm::Confirm;
+use crate::widgets::icons::{self, Icon};
+
+/// The views of the workspace section of the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Status,
+    History,
+    Search,
+}
+
+impl View {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::History => "history",
+            Self::Search => "search",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "status" => Some(Self::Status),
+            "history" => Some(Self::History),
+            "search" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+
+/// Views that cover the workspace for a while and go back with "Back".
+enum Overlay {
+    Blame(Box<blame::Blame>),
+    FileLog(Box<blame::FileLog>),
+    Conflict(Box<conflict::Editor>),
+}
+
+/// What the views ask the tab to do.
+#[derive(Debug)]
+pub enum Action {
+    Run(Op),
+    /// Runs `op` once the user confirms. With `typed`, that text must be typed first.
+    Ask {
+        title: String,
+        body: String,
+        button: String,
+        op: Op,
+        typed: Option<String>,
+    },
+    Dialog(dialogs::Dialog),
+    View(View),
+    Blame(String),
+    FileLog(String),
+    Conflict(String),
+    /// Selects a commit in the history.
+    ShowCommit(Oid),
+    /// Shows a commit or a stash in the search view's panel, without touching the history.
+    Inspect(Oid),
+    OpenFile(String),
+    Reveal(String),
+    Copy(String),
+    OpenSubmodule(String),
+    SaveArchive(String),
+    SavePatch(String),
+    Refresh,
+    Notice(UiError),
+}
+
+/// What the tab asks the window to do.
+#[derive(Debug)]
+pub enum Out {
+    Error(UiError),
+    OpenRepo(PathBuf),
+    /// A commit message to remember for this repository.
+    Remember(String),
+}
+
+/// What happens when an operation finishes well.
+#[derive(Clone, Debug)]
+enum After {
+    PushCurrent,
+}
+
+pub struct Running {
+    pub id: RequestId,
+    pub name: &'static str,
+    pub progress: Option<Progress>,
+    pub started: Instant,
+}
+
+enum Picked {
+    Archive(String),
+    Patch(String),
+}
+
+/// Read-only data of the repository, lent to the views.
+pub struct Data<'a> {
+    pub path: &'a Path,
+    pub info: Option<&'a RepoInfo>,
+    pub status: &'a Status,
+    pub refs: &'a Refs,
+    pub labels: &'a HashMap<Oid, Vec<RefLabel>>,
+    pub tools: Option<&'a Tools>,
+}
+
+/// What the window lends a tab each frame.
+pub struct RepoCx<'a> {
+    pub runtime: &'a tokio::runtime::Handle,
+    pub waker: &'a Waker,
+    pub settings: &'a mut Settings,
+    /// Recent commit messages of this repository.
+    pub messages: &'a [String],
+    pub tools: Option<&'a Tools>,
+}
+
+macro_rules! data {
+    ($s:expr, $tools:expr) => {
+        Data {
+            path: &$s.path,
+            info: $s.info.as_ref(),
+            status: &$s.status,
+            refs: &$s.refs,
+            labels: &$s.labels,
+            tools: $tools,
+        }
+    };
+}
+
+pub struct RepoTab {
+    pub path: PathBuf,
+    pub name: String,
+    session: RepoSession,
+    pub info: Option<RepoInfo>,
+    pub status: Status,
+    pub refs: Refs,
+    pub labels: HashMap<Oid, Vec<RefLabel>>,
+    /// The first status has arrived.
+    pub loaded: bool,
+    pub view: View,
+    overlay: Option<Overlay>,
+    pub history: history::History,
+    pub files: status::FileStatus,
+    pub search: search::Search,
+    sidebar: sidebar::Sidebar,
+    pub running: Option<Running>,
+    queued: HashSet<RequestId>,
+    pub dialog: Option<dialogs::Dialog>,
+    confirm: Option<(Confirm, Op)>,
+    pub failure: Option<OpFailure>,
+    pub out: Vec<Out>,
+    pub last_fetch: Instant,
+    /// Operations whose failure is not shown (automatic fetch).
+    quiet: HashSet<RequestId>,
+    after: HashMap<RequestId, After>,
+    picking: Option<(Picked, oneshot::Receiver<Option<PathBuf>>)>,
+    pub open_error: Option<UiError>,
+    /// The last operation that finished, with when, for the status bar.
+    pub last_result: Option<(String, bool, Instant)>,
+    /// Whether the refs have arrived once.
+    refs_seen: bool,
+}
+
+impl RepoTab {
+    pub fn start(
+        path: PathBuf,
+        git: Arc<Git>,
+        runtime: &tokio::runtime::Handle,
+        waker: Waker,
+        view: View,
+    ) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let session = RepoSession::start(path.clone(), git, runtime, waker);
+        let mut tab = Self {
+            path,
+            name,
+            session,
+            info: None,
+            status: Status::default(),
+            refs: Refs::default(),
+            labels: HashMap::new(),
+            loaded: false,
+            view,
+            overlay: None,
+            history: history::History::new(),
+            files: status::FileStatus::default(),
+            search: search::Search::default(),
+            sidebar: sidebar::Sidebar::default(),
+            running: None,
+            queued: HashSet::new(),
+            dialog: None,
+            confirm: None,
+            failure: None,
+            out: Vec::new(),
+            last_fetch: Instant::now(),
+            quiet: HashSet::new(),
+            after: HashMap::new(),
+            picking: None,
+            open_error: None,
+            last_result: None,
+            refs_seen: false,
+        };
+        tab.history.reload(&tab.session.link);
+        tab
+    }
+
+    /// Whether an operation is running or waiting.
+    /// Opens the conflict editor of a file, as a double click on it does.
+    #[cfg(test)]
+    pub fn open_conflict(&mut self, path: &str) {
+        self.view = View::Status;
+        self.overlay = Some(Overlay::Conflict(Box::new(conflict::Editor::open(
+            &self.session.link,
+            path.to_owned(),
+        ))));
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running.is_some() || !self.queued.is_empty()
+    }
+
+    pub fn run(&mut self, op: Op) -> RequestId {
+        let id = self.session.link.send(RepoCmd::Run(op));
+        self.queued.insert(id);
+        id
+    }
+
+    /// A fetch that doesn't bother the user if it fails (no network, no remote…).
+    pub fn auto_fetch(&mut self) {
+        self.last_fetch = Instant::now();
+        if self.busy() || self.refs.remotes.is_empty() || self.info.is_none() {
+            return;
+        }
+        let id = self.run(Op::Fetch {
+            remote: None,
+            prune: false,
+        });
+        self.quiet.insert(id);
+    }
+
+    /// Reads the answers of the engine. `true` if some are left for the next frame.
+    pub fn poll(
+        &mut self,
+        budget: Duration,
+        runtime: &tokio::runtime::Handle,
+        waker: &Waker,
+    ) -> bool {
+        let mut events = Vec::new();
+        let state = self
+            .session
+            .link
+            .poll(budget, |e| events.push((e.id, e.body)));
+        for (id, event) in events {
+            self.event(id, event, runtime, waker);
+        }
+        if let Some((picked, rx)) = &mut self.picking {
+            match rx.try_recv() {
+                Ok(path) => {
+                    let op = path.map(|output| match picked {
+                        Picked::Archive(rev) => Op::Archive {
+                            rev: rev.clone(),
+                            output,
+                        },
+                        Picked::Patch(rev) => Op::FormatPatch {
+                            rev: rev.clone(),
+                            output,
+                        },
+                    });
+                    self.picking = None;
+                    if let Some(op) = op {
+                        self.run(op);
+                    }
+                }
+                Err(TryRecvError::Closed) => self.picking = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        match state {
+            Poll::More => true,
+            Poll::Idle => false,
+            Poll::Closed => {
+                if self.open_error.is_none() {
+                    self.open_error = Some(UiError::new(
+                        thundergit_git::session::OPEN_FAILED,
+                        self.path.display().to_string(),
+                    ));
+                }
+                false
+            }
+        }
+    }
+
+    fn event(
+        &mut self,
+        id: RequestId,
+        event: RepoEvt,
+        runtime: &tokio::runtime::Handle,
+        waker: &Waker,
+    ) {
+        let link = &self.session.link;
+        match event {
+            RepoEvt::Info(info) => {
+                let head_changed = self.info.as_ref().is_some_and(|i| i.head != info.head);
+                self.info = Some(info);
+                self.labels = read::labels(
+                    &self.refs,
+                    &self
+                        .info
+                        .as_ref()
+                        .map(|i| i.head.clone())
+                        .unwrap_or_default(),
+                );
+                if head_changed && self.loaded {
+                    self.history.reload(link);
+                }
+                return;
+            }
+            RepoEvt::Status(status) => {
+                self.status = status;
+                self.loaded = true;
+                self.files.update(&self.status, link);
+                return;
+            }
+            RepoEvt::Refs(refs) => {
+                let changed = refs.branches != self.refs.branches
+                    || refs.remote_branches != self.refs.remote_branches
+                    || refs.tags != self.refs.tags
+                    || refs
+                        .stashes
+                        .iter()
+                        .map(|s| s.id)
+                        .ne(self.refs.stashes.iter().map(|s| s.id));
+                // The first refs are not a change: the history was asked for at the start.
+                let first = !self.refs_seen;
+                self.refs_seen = true;
+                self.refs = refs;
+                let head = self
+                    .info
+                    .as_ref()
+                    .map(|i| i.head.clone())
+                    .unwrap_or_default();
+                self.labels = read::labels(&self.refs, &head);
+                if changed && !first {
+                    self.history.reload(link);
+                }
+                return;
+            }
+            RepoEvt::OpStarted(name) => {
+                self.queued.remove(&id);
+                self.running = Some(Running {
+                    id,
+                    name,
+                    progress: None,
+                    started: Instant::now(),
+                });
+                return;
+            }
+            RepoEvt::OpProgress(progress) => {
+                if let Some(running) = &mut self.running
+                    && running.id == id
+                {
+                    running.progress = Some(progress);
+                }
+                return;
+            }
+            RepoEvt::OpDone(result) => {
+                self.op_done(id, result);
+                return;
+            }
+            RepoEvt::Config(text) => {
+                if let Some(dialogs::Dialog::Settings(settings)) = &mut self.dialog {
+                    settings.config_loaded(text);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut event = Some(event);
+        let handled = self.history.event(id, &mut event, runtime, waker, link)
+            || self.search.event(id, &mut event, runtime, waker, link)
+            || self.files.event(id, &mut event, runtime, waker, link)
+            || match &mut self.overlay {
+                Some(Overlay::Blame(blame)) => blame.event(id, &mut event),
+                Some(Overlay::FileLog(log)) => log.event(id, &mut event, runtime, waker, link),
+                Some(Overlay::Conflict(editor)) => editor.event(id, &mut event),
+                None => false,
+            };
+        if handled {
+            return;
+        }
+        if let Some(RepoEvt::Failed(error)) = event {
+            if self.loaded || self.info.is_some() {
+                self.out.push(Out::Error(error));
+            } else {
+                self.open_error = Some(error);
+            }
+        }
+    }
+
+    fn op_done(&mut self, id: RequestId, result: Result<String, OpFailure>) {
+        self.queued.remove(&id);
+        let name = self
+            .running
+            .take()
+            .filter(|r| r.id == id)
+            .map_or("git", |r| r.name);
+        let quiet = self.quiet.remove(&id);
+        let after = self.after.remove(&id);
+        match result {
+            Ok(output) => {
+                log::info!("{} finished in {}", name, self.path.display());
+                self.last_result = Some((name.to_owned(), true, Instant::now()));
+                if !output.trim().is_empty() {
+                    log::debug!("{}", output.trim());
+                }
+                if let Some(After::PushCurrent) = after
+                    && let Some(op) = self.push_current()
+                {
+                    self.run(op);
+                }
+                self.files.op_succeeded(name);
+            }
+            Err(failure) => {
+                self.last_result = Some((name.to_owned(), false, Instant::now()));
+                log::warn!(
+                    "{} failed in {}: {}",
+                    failure.op,
+                    self.path.display(),
+                    failure.output.trim()
+                );
+                if quiet || failure.cancelled {
+                    return;
+                }
+                self.failure = Some(failure);
+            }
+        }
+    }
+
+    /// Push of the current branch to its upstream, or to `origin` with `-u`.
+    fn push_current(&self) -> Option<Op> {
+        let info = self.info.as_ref()?;
+        let branch = info.head.branch.clone()?;
+        let (remote, set_upstream) = match &info.upstream {
+            Some(upstream) => (
+                upstream.split('/').next().unwrap_or("origin").to_owned(),
+                false,
+            ),
+            None => (
+                self.refs
+                    .remotes
+                    .first()
+                    .map_or_else(|| "origin".to_owned(), |r| r.name.clone()),
+                true,
+            ),
+        };
+        Some(Op::Push {
+            remote,
+            refspecs: vec![branch],
+            set_upstream,
+            tags: false,
+            force_with_lease: false,
+        })
+    }
+
+    pub fn data(&self) -> Data<'_> {
+        Data {
+            path: &self.path,
+            info: self.info.as_ref(),
+            status: &self.status,
+            refs: &self.refs,
+            labels: &self.labels,
+            tools: None,
+        }
+    }
+
+    /// Whether closing the tab would lose something.
+    pub fn close_guard(&self) -> Option<String> {
+        self.running
+            .as_ref()
+            .map(|r| format!("{}: {}", tr(i18n::OPERATION_RUNNING), r.name))
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut RepoCx<'_>) {
+        let ctx = ui.ctx().clone();
+        let mut acts = Vec::new();
+        if let Some(error) = &self.open_error {
+            open_failed(ui, &self.path, error);
+            return;
+        }
+        self.shortcuts(&ctx, cx, &mut acts);
+        let p = palette(ui);
+        Panel::top("repo-toolbar")
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(Margin::symmetric(8, 6)),
+            )
+            .show(ui, |ui| self.toolbar(ui, cx, &mut acts));
+        self.banners(ui, &mut acts);
+        let width = ui.available_width();
+        Panel::left("repo-sidebar")
+            .resizable(true)
+            .default_size(236.0)
+            .size_range(170.0..=(width * 0.45).max(170.0))
+            .frame(
+                Frame::new()
+                    .fill(p.panel)
+                    .inner_margin(Margin::symmetric(6, 6)),
+            )
+            .show(ui, |ui| {
+                let data = data!(self, cx.tools);
+                self.sidebar.ui(ui, &data, self.view, &mut acts);
+            });
+        CentralPanel::no_frame().show(ui, |ui| {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+            if !self.loaded && self.info.is_none() {
+                ui.centered_and_justified(|ui| ui.spinner());
+                return;
+            }
+            let data = Data {
+                path: &self.path,
+                info: self.info.as_ref(),
+                status: &self.status,
+                refs: &self.refs,
+                labels: &self.labels,
+                tools: cx.tools,
+            };
+            let link = &self.session.link;
+            let mut back = false;
+            match &mut self.overlay {
+                Some(Overlay::Blame(blame)) => back = blame.ui(ui, link, &mut acts),
+                Some(Overlay::FileLog(log)) => {
+                    back = log.ui(ui, &data, cx.settings, link, &mut acts);
+                }
+                Some(Overlay::Conflict(editor)) => back = editor.ui(ui, link, &mut acts),
+                None => match self.view {
+                    View::Status => self.files.ui(ui, &data, cx, link, &mut acts),
+                    View::History => self.history.ui(ui, &data, cx.settings, link, &mut acts),
+                    View::Search => self.search.ui(ui, &data, cx.settings, link, &mut acts),
+                },
+            }
+            if back {
+                self.overlay = None;
+            }
+        });
+        self.dialogs(&ctx, cx, &mut acts);
+        for act in acts {
+            self.apply(act, cx);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &Context, cx: &RepoCx<'_>, acts: &mut Vec<Action>) {
+        if self.dialog.is_some() || self.confirm.is_some() || self.failure.is_some() {
+            return;
+        }
+        let (refresh, status, history, search, commit, pull, push, fetch, branch, stash) = ctx
+            .input_mut(|i| {
+                let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+                (
+                    i.consume_key(Modifiers::NONE, Key::F5),
+                    i.consume_key(Modifiers::COMMAND, Key::Num1),
+                    i.consume_key(Modifiers::COMMAND, Key::Num2),
+                    i.consume_key(Modifiers::COMMAND, Key::Num3),
+                    i.consume_key(shift, Key::C),
+                    i.consume_key(shift, Key::L),
+                    i.consume_key(shift, Key::P),
+                    i.consume_key(shift, Key::F),
+                    i.consume_key(shift, Key::B),
+                    i.consume_key(shift, Key::S),
+                )
+            });
+        if refresh {
+            acts.push(Action::Refresh);
+        }
+        if status || commit {
+            self.overlay = None;
+            acts.push(Action::View(View::Status));
+            if commit {
+                self.files.focus_message = true;
+            }
+        }
+        if history {
+            self.overlay = None;
+            acts.push(Action::View(View::History));
+        }
+        if search {
+            self.overlay = None;
+            acts.push(Action::View(View::Search));
+        }
+        let data = self.data();
+        if pull {
+            acts.push(Action::Dialog(dialogs::Dialog::pull(&data, cx.settings)));
+        }
+        if push {
+            acts.push(Action::Dialog(dialogs::Dialog::push(&data)));
+        }
+        if fetch {
+            acts.push(Action::Dialog(dialogs::Dialog::fetch()));
+        }
+        if branch {
+            acts.push(Action::Dialog(dialogs::Dialog::branch(&data, None)));
+        }
+        if stash {
+            acts.push(Action::Dialog(dialogs::Dialog::stash()));
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, cx: &RepoCx<'_>, acts: &mut Vec<Action>) {
+        let data = data!(self, cx.tools);
+        let changes = self.status.entries.len();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let staged = self.status.staged().count();
+            let commit_label = if staged > 0 {
+                format!("{} ({staged})", tr(i18n::COMMIT))
+            } else {
+                tr(i18n::COMMIT).to_owned()
+            };
+            if tool(ui, &icons::COMMIT, &commit_label, tr(i18n::COMMIT_HELP)).clicked() {
+                self.overlay = None;
+                self.files.focus_message = true;
+                acts.push(Action::View(View::Status));
+            }
+            separator(ui);
+            let behind = self.info.as_ref().map_or(0, |i| i.behind);
+            let ahead = self.info.as_ref().map_or(0, |i| i.ahead);
+            let pull = badge(tr(i18n::PULL), behind);
+            if tool(ui, &icons::PULL, &pull, tr(i18n::PULL_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::pull(&data, cx.settings)));
+            }
+            let push = badge(tr(i18n::PUSH), ahead);
+            if tool(ui, &icons::PUSH, &push, tr(i18n::PUSH_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::push(&data)));
+            }
+            if tool(ui, &icons::FETCH, tr(i18n::FETCH), tr(i18n::FETCH_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::fetch()));
+            }
+            separator(ui);
+            if tool(ui, &icons::BRANCH, tr(i18n::BRANCH), tr(i18n::BRANCH_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::branch(&data, None)));
+            }
+            if tool(ui, &icons::MERGE, tr(i18n::MERGE), tr(i18n::MERGE_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::merge(&data, None)));
+            }
+            if tool(ui, &icons::STASH, tr(i18n::STASH), tr(i18n::STASH_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::stash()));
+            }
+            let discard = ui.add_enabled_ui(changes > 0, |ui| {
+                tool(
+                    ui,
+                    &icons::DISCARD,
+                    tr(i18n::DISCARD),
+                    tr(i18n::DISCARD_HELP),
+                )
+            });
+            if discard.inner.clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::discard(&self.status)));
+            }
+            if tool(ui, &icons::TAG, tr(i18n::TAG), tr(i18n::TAG_HELP)).clicked() {
+                acts.push(Action::Dialog(dialogs::Dialog::tag("HEAD".into())));
+            }
+            separator(ui);
+            if let Some(tools) = cx.tools {
+                if tools.flow {
+                    ui.menu_button(tr(i18n::GIT_FLOW), |ui| {
+                        if ui.button(tr(i18n::FLOW_INIT)).clicked() {
+                            acts.push(Action::Run(Op::FlowInit));
+                            ui.close();
+                        }
+                        for kind in [FlowKind::Feature, FlowKind::Release, FlowKind::Hotfix] {
+                            if ui
+                                .button(format!("{} {}", tr(i18n::FLOW_START), kind.word()))
+                                .clicked()
+                            {
+                                acts.push(Action::Dialog(dialogs::Dialog::flow(kind, true)));
+                                ui.close();
+                            }
+                            if ui
+                                .button(format!("{} {}", tr(i18n::FLOW_FINISH), kind.word()))
+                                .clicked()
+                            {
+                                acts.push(Action::Dialog(dialogs::Dialog::flow(kind, false)));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                if tools.lfs {
+                    ui.menu_button("LFS", |ui| {
+                        if ui.button(tr(i18n::LFS_PULL)).clicked() {
+                            acts.push(Action::Run(Op::LfsPull));
+                            ui.close();
+                        }
+                        if ui.button(tr(i18n::LFS_TRACK)).clicked() {
+                            acts.push(Action::Dialog(dialogs::Dialog::lfs_track()));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+            if tool(
+                ui,
+                &icons::TERMINAL,
+                tr(i18n::TERMINAL),
+                tr(i18n::TERMINAL_HELP),
+            )
+            .clicked()
+                && let Err(e) = system::open_terminal(&cx.settings.terminal, &self.path)
+            {
+                acts.push(Action::Notice(UiError::new(
+                    i18n::TERMINAL_FAILED,
+                    e.to_string(),
+                )));
+            }
+            if tool(
+                ui,
+                &icons::FOLDER,
+                tr(i18n::EXPLORER),
+                tr(i18n::EXPLORER_HELP),
+            )
+            .clicked()
+                && let Err(e) = system::open_folder(&self.path)
+            {
+                acts.push(Action::Notice(UiError::new(
+                    i18n::EXPLORER_FAILED,
+                    e.to_string(),
+                )));
+            }
+            if tool(
+                ui,
+                &icons::SLIDERS,
+                tr(i18n::REPO_SETTINGS),
+                tr(i18n::REPO_SETTINGS_HELP),
+            )
+            .clicked()
+            {
+                acts.push(Action::Dialog(dialogs::Dialog::settings(&data)));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(running) = &self.running {
+                    if ui.button(tr(i18n::CANCEL)).clicked() {
+                        self.session.link.send(RepoCmd::Cancel);
+                    }
+                    let p = palette(ui);
+                    let text = match &running.progress {
+                        Some(progress) => match progress.fraction {
+                            Some(f) => format!("{} {:.0} %", progress.phase, f * 100.0),
+                            None => progress.phase.clone(),
+                        },
+                        None => running.name.to_owned(),
+                    };
+                    ui.label(RichText::new(text).small().color(p.muted));
+                    ui.spinner();
+                } else if !self.queued.is_empty() {
+                    ui.spinner();
+                }
+            });
+        });
+    }
+
+    fn banners(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let p = palette(ui);
+        let Some(info) = &self.info else { return };
+        let conflicts = self.status.conflicts().count();
+        let state = info.state;
+        let locked = info.index_locked && self.running.is_none();
+        if !state.is_some() && conflicts == 0 && !locked {
+            return;
+        }
+        Panel::top("repo-banner")
+            .frame(
+                Frame::new()
+                    .fill(p.selection)
+                    .inner_margin(Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| {
+                if locked {
+                    ui.horizontal(|ui| {
+                        icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_min_size(ui.cursor().min, vec2(16.0, 16.0)),
+                            &icons::WARNING,
+                            p.accent_ink,
+                        );
+                        ui.add_space(20.0);
+                        ui.label(tr(i18n::INDEX_LOCKED));
+                        if ui.button(tr(i18n::REMOVE_LOCK)).clicked() {
+                            acts.push(Action::Ask {
+                                title: tr(i18n::REMOVE_LOCK).to_owned(),
+                                body: tr(i18n::REMOVE_LOCK_BODY).to_owned(),
+                                button: tr(i18n::REMOVE_LOCK).to_owned(),
+                                op: Op::RemoveIndexLock,
+                                typed: None,
+                            });
+                        }
+                    });
+                }
+                if state.is_some() || conflicts > 0 {
+                    ui.horizontal(|ui| {
+                        let what = match state {
+                            InProgress::None => String::new(),
+                            InProgress::Merge => tr(i18n::MERGE_IN_PROGRESS).to_owned(),
+                            InProgress::Rebase { step, total, .. } if total > 0 => {
+                                format!("{} ({step}/{total})", tr(i18n::REBASE_IN_PROGRESS))
+                            }
+                            InProgress::Rebase { .. } => tr(i18n::REBASE_IN_PROGRESS).to_owned(),
+                            InProgress::CherryPick => tr(i18n::CHERRY_PICK_IN_PROGRESS).to_owned(),
+                            InProgress::Revert => tr(i18n::REVERT_IN_PROGRESS).to_owned(),
+                            InProgress::Bisect => tr(i18n::BISECT_IN_PROGRESS).to_owned(),
+                            InProgress::Apply => tr(i18n::APPLY_IN_PROGRESS).to_owned(),
+                        };
+                        if !what.is_empty() {
+                            ui.label(RichText::new(what).strong());
+                        }
+                        if conflicts > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    conflicts,
+                                    tr(i18n::CONFLICTED_FILES)
+                                ))
+                                .color(p.error),
+                            );
+                            if self.view != View::Status && ui.button(tr(i18n::RESOLVE)).clicked() {
+                                self.overlay = None;
+                                acts.push(Action::View(View::Status));
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if state.is_some() && state != InProgress::Bisect {
+                                if ui.button(tr(i18n::ABORT)).clicked() {
+                                    acts.push(Action::Ask {
+                                        title: tr(i18n::ABORT).to_owned(),
+                                        body: tr(i18n::ABORT_BODY).to_owned(),
+                                        button: tr(i18n::ABORT).to_owned(),
+                                        op: Op::Abort,
+                                        typed: None,
+                                    });
+                                }
+                                if !matches!(state, InProgress::Merge)
+                                    && ui.button(tr(i18n::SKIP)).clicked()
+                                {
+                                    acts.push(Action::Run(Op::Skip));
+                                }
+                                let can_continue = conflicts == 0;
+                                if ui
+                                    .add_enabled(
+                                        can_continue,
+                                        theme::primary_button(ui, tr(i18n::CONTINUE)),
+                                    )
+                                    .on_disabled_hover_text(tr(i18n::RESOLVE_FIRST))
+                                    .clicked()
+                                {
+                                    acts.push(Action::Run(Op::Continue));
+                                }
+                            } else if state == InProgress::Bisect
+                                && ui.button(tr(i18n::ABORT)).clicked()
+                            {
+                                acts.push(Action::Run(Op::Abort));
+                            }
+                        });
+                    });
+                }
+            });
+    }
+
+    fn dialogs(&mut self, ctx: &Context, cx: &mut RepoCx<'_>, acts: &mut Vec<Action>) {
+        if let Some(dialog) = &mut self.dialog {
+            let data = Data {
+                path: &self.path,
+                info: self.info.as_ref(),
+                status: &self.status,
+                refs: &self.refs,
+                labels: &self.labels,
+                tools: cx.tools,
+            };
+            if !dialogs::show(ctx, dialog, &data, cx.settings, &self.session.link, acts) {
+                self.dialog = None;
+            }
+        }
+        if let Some((confirm, _)) = &mut self.confirm
+            && let Some(accepted) = confirm.show(ctx)
+            && let Some((_, op)) = self.confirm.take()
+            && accepted
+        {
+            acts.push(Action::Run(op));
+        }
+        if let Some(failure) = &self.failure {
+            let mut close = false;
+            let mut unlock = false;
+            let output = failure.output.trim().to_owned();
+            let modal = dialog(ctx, "op-failure").show(ctx, |ui| {
+                ui.set_width(620.0);
+                let p = palette(ui);
+                ui.heading(format!("{}: git {}", tr(i18n::GIT_FAILED), failure.op));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        let mut text = output.as_str();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut text)
+                                .font(theme::mono())
+                                .desired_width(f32::INFINITY)
+                                .text_color(p.ink),
+                        );
+                    });
+                if failure.index_locked {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tr(i18n::INDEX_LOCKED)).color(p.accent_ink));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr(i18n::COPY_ERROR)).clicked() {
+                        ui.ctx().copy_text(output.clone());
+                    }
+                    if failure.index_locked && ui.button(tr(i18n::REMOVE_LOCK)).clicked() {
+                        unlock = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(theme::primary_button(ui, tr(i18n::CLOSE))).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+            if unlock {
+                self.failure = None;
+                acts.push(Action::Ask {
+                    title: tr(i18n::REMOVE_LOCK).to_owned(),
+                    body: tr(i18n::REMOVE_LOCK_BODY).to_owned(),
+                    button: tr(i18n::REMOVE_LOCK).to_owned(),
+                    op: Op::RemoveIndexLock,
+                    typed: None,
+                });
+            } else if close || modal.should_close() {
+                self.failure = None;
+            }
+        }
+    }
+
+    pub fn apply(&mut self, act: Action, cx: &mut RepoCx<'_>) {
+        let link = &self.session.link;
+        match act {
+            Action::Run(op) => {
+                if let Op::Commit { message, .. } = &op {
+                    self.out.push(Out::Remember(message.clone()));
+                }
+                let push_after = matches!(op, Op::Commit { .. })
+                    && cx.settings.push_after_commit
+                    && !self.refs.remotes.is_empty();
+                let id = self.run(op);
+                if push_after {
+                    self.after.insert(id, After::PushCurrent);
+                }
+            }
+            Action::Ask {
+                title,
+                body,
+                button,
+                op,
+                typed,
+            } => {
+                let mut confirm = Confirm::new(title, body, button);
+                if let Some(typed) = typed {
+                    confirm = confirm.type_to_confirm(typed);
+                }
+                self.confirm = Some((confirm, op));
+            }
+            Action::Dialog(dialog) => {
+                if let dialogs::Dialog::Settings(_) = &dialog {
+                    link.send(RepoCmd::ReadConfig);
+                }
+                self.dialog = Some(dialog);
+            }
+            Action::View(view) => {
+                self.overlay = None;
+                self.view = view;
+                if view == View::History && self.history.rows.is_empty() {
+                    self.history.reload(link);
+                }
+            }
+            Action::Blame(path) => {
+                self.overlay = Some(Overlay::Blame(Box::new(blame::Blame::open(
+                    link, path, None,
+                ))));
+            }
+            Action::FileLog(path) => {
+                self.overlay = Some(Overlay::FileLog(Box::new(blame::FileLog::open(link, path))));
+            }
+            Action::Conflict(path) => {
+                self.overlay = Some(Overlay::Conflict(Box::new(conflict::Editor::open(
+                    link, path,
+                ))));
+            }
+            Action::Inspect(id) => {
+                self.overlay = None;
+                self.view = View::Search;
+                self.search.panel.show_commit(link, id);
+            }
+            Action::ShowCommit(id) => {
+                self.overlay = None;
+                self.view = View::History;
+                self.history.select(id, link);
+            }
+            Action::OpenFile(path) => {
+                if let Err(e) =
+                    system::open_file(&cx.settings.editor, &self.path.join(&path), &self.path)
+                {
+                    self.out
+                        .push(Out::Error(UiError::new(i18n::EDITOR_FAILED, e.to_string())));
+                }
+            }
+            Action::Reveal(path) => {
+                if let Err(e) = system::reveal(&self.path.join(&path)) {
+                    self.out.push(Out::Error(UiError::new(
+                        i18n::EXPLORER_FAILED,
+                        e.to_string(),
+                    )));
+                }
+            }
+            Action::Copy(text) => self.files.copy = Some(text),
+            Action::OpenSubmodule(path) => self.out.push(Out::OpenRepo(self.path.join(path))),
+            Action::SaveArchive(rev) => {
+                let name = format!("{}-{}.zip", self.name, short(&rev));
+                let rx = system::save_file(cx.runtime, Arc::clone(cx.waker), name, "zip");
+                self.picking = Some((Picked::Archive(rev), rx));
+            }
+            Action::SavePatch(rev) => {
+                let name = format!("{}.patch", short(&rev));
+                let rx = system::save_file(cx.runtime, Arc::clone(cx.waker), name, "patch");
+                self.picking = Some((Picked::Patch(rev), rx));
+            }
+            Action::Refresh => {
+                link.send(RepoCmd::Refresh);
+                self.history.reload(link);
+            }
+            Action::Notice(error) => self.out.push(Out::Error(error)),
+        }
+    }
+}
+
+/// The first characters of a hash; any other revision stays as it is.
+pub fn short(rev: &str) -> &str {
+    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &rev[..8]
+    } else {
+        rev
+    }
+}
+
+fn badge(text: &str, n: u32) -> String {
+    if n > 0 {
+        format!("{text} {n}")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// A toolbar button: icon above, label below.
+fn tool(ui: &mut Ui, icon: &Icon, label: &str, help: &str) -> egui::Response {
+    let p = palette(ui);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::small(), p.ink);
+    let width = galley.size().x.max(30.0) + 14.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let enabled = ui.is_enabled();
+    if enabled && (response.hovered() || response.has_focus()) {
+        ui.painter().rect_filled(rect, 6.0, p.hover);
+    }
+    let color = if enabled {
+        p.ink
+    } else {
+        p.muted.gamma_multiply(0.6)
+    };
+    let icon_rect =
+        egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 14.0), vec2(20.0, 20.0));
+    icons::paint(ui.painter(), icon_rect, icon, color);
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.bottom() - galley.size().y - 3.0,
+        ),
+        galley,
+        color,
+    );
+    response.on_hover_text(help)
+}
+
+fn separator(ui: &mut Ui) {
+    ui.add_space(4.0);
+    let rect = ui
+        .allocate_exact_size(vec2(1.0, 32.0), egui::Sense::hover())
+        .0;
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(1.0, palette(ui).line),
+    );
+    ui.add_space(4.0);
+}
+
+fn open_failed(ui: &mut Ui, path: &Path, error: &UiError) {
+    let p = palette(ui);
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.3);
+        ui.heading(tr(error.title));
+        ui.add_space(6.0);
+        ui.label(RichText::new(path.display().to_string()).color(p.muted));
+        ui.add_space(6.0);
+        ui.label(RichText::new(&error.detail).monospace().color(p.error));
+    });
+}
+
+/// Hash, date and author lines shared by the history, the search and the blame.
+pub fn when(time: i64) -> String {
+    jiff::Timestamp::from_second(time)
+        .map(|t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_are_shortened_and_names_kept() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(short(hash), "01234567");
+        assert_eq!(short("main"), "main");
+        assert_eq!(badge("Push", 0), "Push");
+        assert_eq!(badge("Push", 3), "Push 3");
+        assert!(when(0).starts_with("19"));
+    }
+}

@@ -1,0 +1,36 @@
+[package]
+name = "thundergit-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "ThunderGit engine: reads repositories with gix and runs git for the operations that write. No UI."
+
+[dependencies]
+thundergit-core.workspace = true
+gix.workspace = true
+ignore.workspace = true
+log.workspace = true
+notify.workspace = true
+similar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lib]
+bench = false
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "engine"
+harness = false
+
+[lints]
+workspace = true

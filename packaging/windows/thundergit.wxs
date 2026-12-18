@@ -1,0 +1,66 @@
+<!--
+  ThunderGit MSI for companies and deployment through GPO or Intune. WiX Toolset 5.
+
+  Installs for the whole machine (in Program Files) and without questions:
+    msiexec /i ThunderGit-x64.msi /qn
+  A new version replaces the previous one (MajorUpgrade).
+
+  Built by package.ps1:
+    wix build thundergit.wxs -arch x64|arm64 -d Version=1.0.0 -d SourceExe=<path to the exe> -o <msi>
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- UpgradeCode: never change, it links every version. -->
+  <Package Name="ThunderGit"
+           Manufacturer="Thundercode"
+           Version="$(var.Version)"
+           UpgradeCode="40C8A946-14A5-4AAD-9FFF-02ED384A2522"
+           Scope="perMachine"
+           Language="1033"
+           Compressed="yes">
+    <SummaryInformation Description="ThunderGit - fast native Git client" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ThunderGit is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ThunderGit.ico" SourceFile="..\..\assets\brand\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ThunderGit.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://thundercode.es/thundergit" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/oscar-develop/thundergit/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ThunderGit" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="ThunderGit">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ThunderGitExe" Source="$(var.SourceExe)" Name="thundergit.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Source="..\..\LICENSE-MIT" />
+      </Component>
+      <Component>
+        <File Source="..\..\LICENSE-APACHE" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="092C5FED-73ED-4E54-B41D-EA61CBE88396">
+        <Shortcut Id="StartMenu"
+                  Name="ThunderGit"
+                  Description="Fast native Git client"
+                  Target="[INSTALLFOLDER]thundergit.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ThunderGit.ico" />
+        <RegistryValue Root="HKMU" Key="Software\Thundercode\ThunderGit" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Fragment>
+</Wix>

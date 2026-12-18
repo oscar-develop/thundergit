@@ -1,0 +1,208 @@
+//! The working tree and the index: `git status --porcelain=v2`, the format git keeps stable for
+//! programs. It honours the user's fsmonitor, untracked cache and sparse checkouts.
+
+use std::path::Path;
+
+use crate::cli::{Call, Git};
+use crate::error::GitError;
+use crate::model::ChangeKind;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub path: String,
+    /// Where a renamed file came from.
+    pub old_path: Option<String>,
+    /// Change already in the index.
+    pub staged: Option<ChangeKind>,
+    /// Change only in the working tree.
+    pub unstaged: Option<ChangeKind>,
+    /// Two-letter code of a conflict (`UU`, `AA`, `DU`…).
+    pub conflict: Option<String>,
+    pub submodule: bool,
+}
+
+impl StatusEntry {
+    pub fn is_conflict(&self) -> bool {
+        self.conflict.is_some()
+    }
+
+    pub fn is_untracked(&self) -> bool {
+        self.unstaged == Some(ChangeKind::Untracked)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub entries: Vec<StatusEntry>,
+    /// `None` when detached.
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub stashes: u32,
+}
+
+impl Status {
+    pub fn staged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.staged.is_some() && !e.is_conflict())
+    }
+
+    pub fn unstaged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.unstaged.is_some() || e.is_conflict())
+    }
+
+    pub fn conflicts(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_conflict())
+    }
+}
+
+pub async fn read(git: &Git, dir: &Path) -> Result<Status, GitError> {
+    let output = git
+        .ok(
+            dir,
+            Call::read([
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--branch",
+                "--show-stash",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ]),
+        )
+        .await?;
+    Ok(parse(&output.stdout))
+}
+
+fn kind(c: u8) -> Option<ChangeKind> {
+    match c {
+        b'.' => None,
+        other => ChangeKind::from_letter(other as char),
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Status {
+    let mut status = Status::default();
+    let text = String::from_utf8_lossy(bytes);
+    let mut fields = text.split('\0');
+    while let Some(record) = fields.next() {
+        if record.is_empty() {
+            continue;
+        }
+        if let Some(header) = record.strip_prefix("# ") {
+            let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+            match key {
+                "branch.head" if value != "(detached)" => status.branch = Some(value.to_owned()),
+                "branch.upstream" => status.upstream = Some(value.to_owned()),
+                "branch.ab" => {
+                    for part in value.split(' ') {
+                        if let Some(n) = part.strip_prefix('+') {
+                            status.ahead = n.parse().unwrap_or(0);
+                        } else if let Some(n) = part.strip_prefix('-') {
+                            status.behind = n.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                "stash" => status.stashes = value.parse().unwrap_or(0),
+                _ => {}
+            }
+            continue;
+        }
+        let kind_char = record.as_bytes()[0];
+        match kind_char {
+            b'1' | b'2' => {
+                // 1 XY sub mH mI mW hH hI path  /  2 XY sub mH mI mW hH hI Xscore path
+                let parts = if kind_char == b'1' { 9 } else { 10 };
+                let mut split = record.splitn(parts, ' ');
+                let _ = split.next();
+                let xy = split.next().unwrap_or("..").as_bytes();
+                let sub = split.next().unwrap_or("N...");
+                let path = split.last().unwrap_or_default().to_owned();
+                let old_path = if kind_char == b'2' {
+                    fields.next().map(str::to_owned)
+                } else {
+                    None
+                };
+                status.entries.push(StatusEntry {
+                    path,
+                    old_path,
+                    staged: xy.first().copied().and_then(kind),
+                    unstaged: xy.get(1).copied().and_then(kind),
+                    conflict: None,
+                    submodule: sub.starts_with('S'),
+                });
+            }
+            b'u' => {
+                // u XY sub m1 m2 m3 mW h1 h2 h3 path
+                let mut split = record.splitn(11, ' ');
+                let _ = split.next();
+                let xy = split.next().unwrap_or("UU").to_owned();
+                let sub = split.next().unwrap_or("N...");
+                let path = split.last().unwrap_or_default().to_owned();
+                status.entries.push(StatusEntry {
+                    path,
+                    old_path: None,
+                    staged: None,
+                    unstaged: Some(ChangeKind::Conflicted),
+                    conflict: Some(xy),
+                    submodule: sub.starts_with('S'),
+                });
+            }
+            b'?' => status.entries.push(StatusEntry {
+                path: record[2..].to_owned(),
+                old_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Untracked),
+                conflict: None,
+                submodule: false,
+            }),
+            _ => {}
+        }
+    }
+    status.entries.sort_by_cached_key(|e| e.path.to_lowercase());
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_line() {
+        let raw = [
+            "# branch.oid 1234",
+            "# branch.head main",
+            "# branch.upstream origin/main",
+            "# branch.ab +2 -3",
+            "# stash 4",
+            "1 M. N... 100644 100644 100644 aaa bbb src/a file.rs",
+            "1 .D N... 100644 100644 000000 aaa aaa gone.txt",
+            "2 R. N... 100644 100644 100644 aaa aaa R100 new name.txt",
+            "old name.txt",
+            "u UU N... 100644 100644 100644 100644 a b c both.txt",
+            "? fresh.txt",
+            "1 .M S.M. 160000 160000 160000 aaa aaa sub",
+            "",
+        ]
+        .join("\0");
+        let s = parse(raw.as_bytes());
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        assert_eq!(s.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((s.ahead, s.behind, s.stashes), (2, 3, 4));
+        let find = |p: &str| s.entries.iter().find(|e| e.path == p).unwrap();
+        assert_eq!(find("src/a file.rs").staged, Some(ChangeKind::Modified));
+        assert_eq!(find("gone.txt").unstaged, Some(ChangeKind::Deleted));
+        let renamed = find("new name.txt");
+        assert_eq!(renamed.old_path.as_deref(), Some("old name.txt"));
+        assert_eq!(renamed.staged, Some(ChangeKind::Renamed));
+        assert!(find("both.txt").is_conflict());
+        assert!(find("fresh.txt").is_untracked());
+        assert!(find("sub").submodule);
+        assert_eq!(s.staged().count(), 2);
+        assert_eq!(s.unstaged().count(), 4);
+    }
+}
