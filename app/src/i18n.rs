@@ -569,6 +569,10 @@ texts! {
     LOAD_FAILED = "No se ha podido leer la lista", "No s'ha pogut llegir la llista", "Could not read the list";
     COPY_CLONE_URL = "Copiar URL para clonar", "Copiar URL per clonar", "Copy clone URL";
     ACTIONS_MENU = "Acciones", "Accions", "Actions";
+    REFRESHED = "Repositorio actualizado", "Repositori actualitzat", "Repository refreshed";
+    OP_DONE = "Hecho", "Fet", "Done";
+    PICK_BRANCH = "Elegir rama", "Tria la branca", "Pick branch";
+    PICK_BRANCH_BODY = "Hay varias ramas en el commit que has elegido. ¿A cuál quieres cambiar?", "Hi ha diverses branques al commit que has triat. A quina vols canviar?", "There are several branches on the commit you picked. Which one do you want to check out?";
 }
 
 #[cfg(test)]

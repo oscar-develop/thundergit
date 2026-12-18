@@ -6,3 +6,4 @@ pub mod list;
 pub mod notices;
 pub mod scroll;
 pub mod tabs;
+pub mod toasts;

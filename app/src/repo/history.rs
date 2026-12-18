@@ -477,8 +477,9 @@ impl History {
         }
         if let Some(row) = out.opened
             && let Some(commit) = self.row_at(row)
+            && let Some(act) = open_commit(commit.id, data)
         {
-            acts.push(checkout_detached(commit.id));
+            acts.push(act);
         }
         if out.copy
             && let Some(commit) = self.selected()
@@ -673,6 +674,38 @@ impl History {
         }
         items.reverse();
         (!items.is_empty()).then_some(items)
+    }
+}
+
+/// A double click on a commit, as in SourceTree: the branch at it, a choice when there are
+/// several, a local branch for a remote one, and a detached HEAD only when no branch is there.
+fn open_commit(id: Oid, data: &Data<'_>) -> Option<Action> {
+    let local: Vec<_> = data
+        .refs
+        .branches
+        .iter()
+        .filter(|b| b.target == id)
+        .collect();
+    match local.as_slice() {
+        [b] if b.is_head => None,
+        [b] => Some(Action::Run(thundergit_git::ops::Op::Checkout(
+            b.name.clone(),
+        ))),
+        [_, _, ..] => Some(Action::Dialog(dialogs::Dialog::PickBranch {
+            branches: local.iter().map(|b| b.name.clone()).collect(),
+            chosen: local.iter().position(|b| !b.is_head).unwrap_or(0),
+        })),
+        [] => Some(
+            match data
+                .refs
+                .remote_branches
+                .iter()
+                .find(|b| b.target == id && b.name != "HEAD")
+            {
+                Some(b) => Action::Dialog(dialogs::Dialog::checkout_remote(b)),
+                None => checkout_detached(id),
+            },
+        ),
     }
 }
 

@@ -127,3 +127,12 @@ program when shell features are wanted.
 
 **Applying a patch to the working tree uses `git apply` without `-3`**: the three-way fallback would also stage the
 result. "Change the files and stage them" uses `--index -3` and "Commit each patch" `git am -3`.
+
+## History and feedback
+
+**A double click on a commit checks out its branch**, as SourceTree does: the local branch at it directly, a choice
+when there are several, a new local branch for a remote one, and a detached HEAD only when no branch points there.
+
+**Short confirmations go in the top right and close by themselves**: F5 ("repository refreshed") and every operation
+that finishes well. They take no clicks, so they never cover a button. Errors keep their own notices, which stay until
+they're closed.

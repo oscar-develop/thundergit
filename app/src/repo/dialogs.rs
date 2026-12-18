@@ -159,6 +159,11 @@ pub enum Dialog {
         path: String,
         branch: String,
     },
+    /// Several branches point at the commit double-clicked in the history.
+    PickBranch {
+        branches: Vec<String>,
+        chosen: usize,
+    },
     Settings(Box<RepoSettings>),
     Interactive {
         base: Option<Oid>,
@@ -1230,6 +1235,29 @@ pub fn show(
             }
             outcome
         }
+        Dialog::PickBranch { branches, chosen } => {
+            let outcome = form(
+                ctx,
+                "pick-branch",
+                tr(i18n::PICK_BRANCH),
+                tr(i18n::CHECKOUT),
+                440.0,
+                |ui| {
+                    ui.label(tr(i18n::PICK_BRANCH_BODY));
+                    ui.add_space(8.0);
+                    for (i, name) in branches.iter().enumerate() {
+                        ui.radio_value(chosen, i, name);
+                    }
+                    *chosen < branches.len()
+                },
+            );
+            if let Outcome::Accept = outcome
+                && let Some(name) = branches.get(*chosen)
+            {
+                acts.push(Action::Run(Op::Checkout(name.clone())));
+            }
+            outcome
+        }
         Dialog::ApplyStash {
             index,
             message,
@@ -1498,6 +1526,9 @@ fn interactive(ui: &mut Ui, items: &mut Vec<TodoItem>, editing: &mut Option<usiz
     }
 }
 
+/// Height of the repository settings' tabs.
+const SETTINGS_BODY: f32 = 380.0;
+
 fn repo_settings(
     ctx: &Context,
     s: &mut RepoSettings,
@@ -1528,165 +1559,183 @@ fn repo_settings(
         });
         ui.separator();
         ui.add_space(6.0);
-        match s.tab {
-            SettingsTab::Remotes => {
-                egui::Grid::new("remote-rows")
-                    .num_columns(4)
-                    .spacing([8.0, 6.0])
-                    .show(ui, |ui| {
-                        for row in &mut s.remotes {
-                            ui.add(TextEdit::singleline(&mut row.name).desired_width(110.0));
-                            ui.add(TextEdit::singleline(&mut row.url).desired_width(330.0));
-                            let changed = row.name.trim() != row.original
-                                || row.url.trim() != row.original_url;
-                            if ui
-                                .add_enabled(
-                                    changed && valid_ref_name(&row.name),
-                                    egui::Button::new(tr(i18n::SAVE)),
-                                )
-                                .clicked()
-                            {
-                                if row.url.trim() != row.original_url {
-                                    acts.push(Action::Run(Op::SetRemoteUrl {
-                                        name: row.original.clone(),
-                                        url: row.url.trim().to_owned(),
-                                        push: false,
-                                    }));
-                                    row.original_url = row.url.trim().to_owned();
-                                }
-                                if row.name.trim() != row.original {
-                                    acts.push(Action::Run(Op::RenameRemote {
-                                        old: row.original.clone(),
-                                        new: row.name.trim().to_owned(),
-                                    }));
-                                    row.original = row.name.trim().to_owned();
-                                }
-                            }
-                            if ui.button(tr(i18n::REMOVE)).clicked() {
-                                acts.push(Action::Ask {
-                                    title: tr(i18n::REMOVE_REMOTE).to_owned(),
-                                    body: format!(
-                                        "{}\n\n{}",
-                                        tr(i18n::REMOVE_REMOTE_BODY),
-                                        row.original
-                                    ),
-                                    button: tr(i18n::REMOVE_REMOTE).to_owned(),
-                                    op: Op::RemoveRemote(row.original.clone()),
-                                    typed: None,
-                                });
-                                close = true;
-                            }
-                            ui.end_row();
-                        }
-                        ui.add(
-                            TextEdit::singleline(&mut s.new_name)
-                                .hint_text(tr(i18n::NAME))
-                                .desired_width(110.0),
-                        );
-                        ui.add(
-                            TextEdit::singleline(&mut s.new_url)
-                                .hint_text("URL")
-                                .desired_width(330.0),
-                        );
-                        let ok = valid_ref_name(&s.new_name)
-                            && thundergit_git::ops::valid_url(&s.new_url);
-                        if ui
-                            .add_enabled(ok, egui::Button::new(tr(i18n::ADD)))
-                            .clicked()
+        // The same height on every tab, so the dialog doesn't jump and Close stays at the bottom.
+        ScrollArea::vertical()
+            .id_salt("repo-settings-body")
+            .max_height(SETTINGS_BODY)
+            .min_scrolled_height(SETTINGS_BODY)
+            .auto_shrink([false, false])
+            .show(ui, |ui| match s.tab {
+                SettingsTab::Remotes => {
+                    let height = ui.spacing().interact_size.y;
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    {
                         {
-                            acts.push(Action::Run(Op::AddRemote {
-                                name: s.new_name.trim().to_owned(),
-                                url: s.new_url.trim().to_owned(),
-                            }));
-                            s.remotes.push(RemoteRow {
-                                original: s.new_name.trim().to_owned(),
-                                name: s.new_name.trim().to_owned(),
-                                url: s.new_url.trim().to_owned(),
-                                original_url: s.new_url.trim().to_owned(),
+                            for row in &mut s.remotes {
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [120.0, height],
+                                        TextEdit::singleline(&mut row.name),
+                                    );
+                                    ui.add_sized(
+                                        [320.0, height],
+                                        TextEdit::singleline(&mut row.url),
+                                    );
+                                    let changed = row.name.trim() != row.original
+                                        || row.url.trim() != row.original_url;
+                                    if ui
+                                        .add_enabled(
+                                            changed && valid_ref_name(&row.name),
+                                            egui::Button::new(tr(i18n::SAVE)),
+                                        )
+                                        .clicked()
+                                    {
+                                        if row.url.trim() != row.original_url {
+                                            acts.push(Action::Run(Op::SetRemoteUrl {
+                                                name: row.original.clone(),
+                                                url: row.url.trim().to_owned(),
+                                                push: false,
+                                            }));
+                                            row.original_url = row.url.trim().to_owned();
+                                        }
+                                        if row.name.trim() != row.original {
+                                            acts.push(Action::Run(Op::RenameRemote {
+                                                old: row.original.clone(),
+                                                new: row.name.trim().to_owned(),
+                                            }));
+                                            row.original = row.name.trim().to_owned();
+                                        }
+                                    }
+                                    if ui.button(tr(i18n::REMOVE)).clicked() {
+                                        acts.push(Action::Ask {
+                                            title: tr(i18n::REMOVE_REMOTE).to_owned(),
+                                            body: format!(
+                                                "{}\n\n{}",
+                                                tr(i18n::REMOVE_REMOTE_BODY),
+                                                row.original
+                                            ),
+                                            button: tr(i18n::REMOVE_REMOTE).to_owned(),
+                                            op: Op::RemoveRemote(row.original.clone()),
+                                            typed: None,
+                                        });
+                                        close = true;
+                                    }
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [120.0, height],
+                                    TextEdit::singleline(&mut s.new_name).hint_text(tr(i18n::NAME)),
+                                );
+                                ui.add_sized(
+                                    [320.0, height],
+                                    TextEdit::singleline(&mut s.new_url).hint_text("URL"),
+                                );
+                                let ok = valid_ref_name(&s.new_name)
+                                    && thundergit_git::ops::valid_url(&s.new_url);
+                                if ui
+                                    .add_enabled(ok, egui::Button::new(tr(i18n::ADD)))
+                                    .clicked()
+                                {
+                                    acts.push(Action::Run(Op::AddRemote {
+                                        name: s.new_name.trim().to_owned(),
+                                        url: s.new_url.trim().to_owned(),
+                                    }));
+                                    s.remotes.push(RemoteRow {
+                                        original: s.new_name.trim().to_owned(),
+                                        name: s.new_name.trim().to_owned(),
+                                        url: s.new_url.trim().to_owned(),
+                                        original_url: s.new_url.trim().to_owned(),
+                                    });
+                                    s.new_name.clear();
+                                    s.new_url.clear();
+                                }
                             });
-                            s.new_name.clear();
-                            s.new_url.clear();
                         }
-                        ui.end_row();
-                    });
-            }
-            SettingsTab::Identity => {
-                ui.label(
-                    RichText::new(tr(i18n::IDENTITY_HELP))
-                        .small()
-                        .color(p.muted),
-                );
-                ui.add_space(6.0);
-                field(ui, tr(i18n::NAME), &mut s.user_name, tr(i18n::GLOBAL_VALUE));
-                field(ui, "Email", &mut s.user_email, tr(i18n::GLOBAL_VALUE));
-                ui.add_space(6.0);
-                if ui.add(theme::primary_button(ui, tr(i18n::SAVE))).clicked() {
-                    for (key, value) in [("user.name", &s.user_name), ("user.email", &s.user_email)]
-                    {
-                        acts.push(Action::Run(Op::SetConfig {
-                            key: key.into(),
-                            value: (!value.trim().is_empty()).then(|| value.trim().to_owned()),
-                            global: false,
-                        }));
                     }
-                    link.send(RepoCmd::ReadConfig);
                 }
-            }
-            SettingsTab::Ignore => {
-                ui.label(
-                    RichText::new(tr(i18n::LOCAL_IGNORE_HELP))
-                        .small()
-                        .color(p.muted),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut s.exclude)
-                            .hint_text("*.log")
-                            .desired_width(360.0),
+                SettingsTab::Identity => {
+                    ui.label(
+                        RichText::new(tr(i18n::IDENTITY_HELP))
+                            .small()
+                            .color(p.muted),
                     );
-                    if ui
-                        .add_enabled(
-                            !s.exclude.trim().is_empty(),
-                            egui::Button::new(tr(i18n::ADD)),
-                        )
-                        .clicked()
-                    {
-                        acts.push(Action::Run(Op::ExcludeLocally(s.exclude.trim().to_owned())));
-                        s.exclude.clear();
-                    }
-                });
-            }
-            SettingsTab::Config => {
-                ui.label(RichText::new(tr(i18n::CONFIG_HELP)).small().color(p.muted));
-                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    ui.add(
-                        TextEdit::multiline(&mut s.config)
-                            .font(theme::mono())
-                            .desired_rows(14)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-                let changed = s.original_config.as_ref().is_some_and(|o| *o != s.config);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(changed, theme::primary_button(ui, tr(i18n::SAVE)))
-                        .clicked()
-                    {
-                        acts.push(Action::Run(Op::WriteConfig(s.config.clone())));
-                        s.original_config = Some(s.config.clone());
-                    }
-                    if ui.button(tr(i18n::RELOAD)).clicked() {
+                    ui.add_space(6.0);
+                    field(ui, tr(i18n::NAME), &mut s.user_name, tr(i18n::GLOBAL_VALUE));
+                    field(ui, "Email", &mut s.user_email, tr(i18n::GLOBAL_VALUE));
+                    ui.add_space(6.0);
+                    if ui.add(theme::primary_button(ui, tr(i18n::SAVE))).clicked() {
+                        for (key, value) in
+                            [("user.name", &s.user_name), ("user.email", &s.user_email)]
+                        {
+                            acts.push(Action::Run(Op::SetConfig {
+                                key: key.into(),
+                                value: (!value.trim().is_empty()).then(|| value.trim().to_owned()),
+                                global: false,
+                            }));
+                        }
                         link.send(RepoCmd::ReadConfig);
                     }
-                });
-            }
-        }
+                }
+                SettingsTab::Ignore => {
+                    ui.label(
+                        RichText::new(tr(i18n::LOCAL_IGNORE_HELP))
+                            .small()
+                            .color(p.muted),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut s.exclude)
+                                .hint_text("*.log")
+                                .desired_width(360.0),
+                        );
+                        if ui
+                            .add_enabled(
+                                !s.exclude.trim().is_empty(),
+                                egui::Button::new(tr(i18n::ADD)),
+                            )
+                            .clicked()
+                        {
+                            acts.push(Action::Run(Op::ExcludeLocally(s.exclude.trim().to_owned())));
+                            s.exclude.clear();
+                        }
+                    });
+                }
+                SettingsTab::Config => {
+                    ui.label(RichText::new(tr(i18n::CONFIG_HELP)).small().color(p.muted));
+                    ScrollArea::vertical()
+                        .max_height(SETTINGS_BODY - 70.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                TextEdit::multiline(&mut s.config)
+                                    .font(theme::mono())
+                                    .desired_rows(14)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    let changed = s.original_config.as_ref().is_some_and(|o| *o != s.config);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(changed, theme::primary_button(ui, tr(i18n::SAVE)))
+                            .clicked()
+                        {
+                            acts.push(Action::Run(Op::WriteConfig(s.config.clone())));
+                            s.original_config = Some(s.config.clone());
+                        }
+                        if ui.button(tr(i18n::RELOAD)).clicked() {
+                            link.send(RepoCmd::ReadConfig);
+                        }
+                    });
+                }
+            });
         ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(tr(i18n::CLOSE)).clicked() {
-                close = true;
-            }
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(tr(i18n::CLOSE)).clicked() {
+                    close = true;
+                }
+            });
         });
     });
     if close || modal.should_close() {

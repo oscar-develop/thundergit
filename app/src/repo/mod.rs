@@ -121,6 +121,8 @@ pub enum Action {
 #[derive(Debug)]
 pub enum Out {
     Error(UiError),
+    /// A short confirmation that goes away by itself.
+    Toast(String, bool),
     OpenUrl(String),
     OpenRepo(PathBuf),
     /// A commit message to remember for this repository.
@@ -201,6 +203,8 @@ pub struct RepoTab {
     confirm: Option<(Confirm, Op)>,
     pub failure: Option<OpFailure>,
     pub out: Vec<Out>,
+    /// F5 was pressed: the next references read are confirmed with a toast.
+    refresh_asked: bool,
     pub last_fetch: Instant,
     /// Operations whose failure is not shown (automatic fetch).
     quiet: HashSet<RequestId>,
@@ -259,6 +263,7 @@ impl RepoTab {
             action_output: None,
             open_error: None,
             last_result: None,
+            refresh_asked: false,
             refs_seen: false,
         };
         tab.history.reload(&tab.session.link);
@@ -401,6 +406,10 @@ impl RepoTab {
                 return;
             }
             RepoEvt::Refs(refs) => {
+                if std::mem::take(&mut self.refresh_asked) {
+                    self.out
+                        .push(Out::Toast(tr(i18n::REFRESHED).to_owned(), true));
+                }
                 let changed = refs.branches != self.refs.branches
                     || refs.remote_branches != self.refs.remote_branches
                     || refs.tags != self.refs.tags
@@ -468,6 +477,7 @@ impl RepoTab {
             return;
         }
         if let Some(RepoEvt::Failed(error)) = event {
+            self.refresh_asked = false;
             if self.loaded || self.info.is_some() {
                 self.out.push(Out::Error(error));
             } else {
@@ -498,6 +508,12 @@ impl RepoTab {
                     self.run(op);
                 }
                 self.files.op_succeeded(name);
+                if !quiet {
+                    self.out.push(Out::Toast(
+                        format!("{}: git {name}", tr(i18n::OP_DONE)),
+                        true,
+                    ));
+                }
             }
             Err(failure) => {
                 self.last_result = Some((name.to_owned(), false, Instant::now()));
@@ -690,6 +706,7 @@ impl RepoTab {
                 )
             });
         if refresh {
+            self.refresh_asked = true;
             acts.push(Action::Refresh);
         }
         if status || commit {

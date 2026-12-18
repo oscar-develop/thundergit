@@ -38,6 +38,7 @@ use crate::widgets::confirm::Confirm;
 use crate::widgets::icons::{self, icon_button};
 use crate::widgets::notices::Notices;
 use crate::widgets::tabs::{Tab, TabEvent, move_tab, tabs};
+use crate::widgets::toasts::Toasts;
 
 /// Maximum time per frame for reading events; the rest is left for drawing.
 const POLL_BUDGET: Duration = Duration::from_millis(4);
@@ -97,6 +98,7 @@ pub struct Shell {
     tools_rx: Option<oneshot::Receiver<Option<Tools>>>,
     pub git_missing: bool,
     pub notices: Notices,
+    toasts: Toasts,
     pub perf: Perf,
     logo: Option<TextureHandle>,
     pub check_updates: bool,
@@ -175,6 +177,7 @@ impl Shell {
             tools_rx: None,
             git_missing: false,
             notices: Notices::default(),
+            toasts: Toasts::default(),
             perf: Perf::default(),
             logo: load_logo(ctx),
             check_updates: false,
@@ -587,6 +590,7 @@ impl Shell {
             for out in tab.out.drain(..) {
                 match out {
                     Out::Error(error) => self.notices.error(error),
+                    Out::Toast(text, ok) => self.toasts.push(text, ok),
                     Out::OpenRepo(path) => open.push(path),
                     Out::OpenUrl(url) => self.urls.push(url),
                     Out::Remember(message) => {
@@ -683,6 +687,7 @@ impl Shell {
         });
         self.dialogs(&ctx);
         self.notices.show(&ctx);
+        self.toasts.show(&ctx);
         self.perf.show(&ctx);
     }
 
