@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use eframe::egui::{self, Align, Layout, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder};
 use thundergit_core::settings::Settings;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -28,6 +28,69 @@ fn take<T>(pending: &mut Pending<T>) -> Option<Result<T, String>> {
             Some(Err(String::new()))
         }
     }
+}
+
+/// One repository of the list: its name, visibility and description, the Open in browser and
+/// Clone buttons, a double click to clone and a context menu.
+///
+/// The row senses clicks through `UiBuilder::sense`, which registers it before the buttons
+/// inside it. A `Response::interact` after them would put the row on top of the buttons and
+/// swallow every click on them.
+fn repo_row(ui: &mut Ui, repo: &RemoteRepo, url: &str, out: &mut Vec<RemoteOut>) {
+    let p = palette(ui);
+    let frame = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS));
+    let response = ui
+        .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+            frame.show(ui, |ui| {
+                // Selectable labels would take the clicks on the text, and a double click on the
+                // name would no longer reach the row.
+                ui.style_mut().interaction.selectable_labels = false;
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&repo.full_name).strong());
+                            let visibility = if repo.private {
+                                tr(i18n::PRIVATE)
+                            } else {
+                                tr(i18n::PUBLIC)
+                            };
+                            ui.label(RichText::new(visibility).small().color(p.muted));
+                        });
+                        if !repo.description.is_empty() {
+                            ui.label(RichText::new(&repo.description).small().color(p.muted));
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(tr(i18n::CLONE)).clicked() {
+                            out.push(RemoteOut::Clone(url.to_owned()));
+                        }
+                        if !repo.web_url.is_empty()
+                            && ui.button(tr(i18n::OPEN_IN_BROWSER)).clicked()
+                        {
+                            ui.ctx()
+                                .open_url(egui::OpenUrl::new_tab(repo.web_url.clone()));
+                        }
+                    });
+                });
+            });
+        })
+        .response;
+    if response.double_clicked() {
+        out.push(RemoteOut::Clone(url.to_owned()));
+    }
+    response.context_menu(|ui| {
+        if ui.button(tr(i18n::CLONE)).clicked() {
+            out.push(RemoteOut::Clone(url.to_owned()));
+            ui.close();
+        }
+        if ui.button(tr(i18n::COPY_CLONE_URL)).clicked() {
+            ui.ctx().copy_text(url.to_owned());
+            ui.close();
+        }
+    });
 }
 
 /// What the remote list asks of the browser.
@@ -57,6 +120,13 @@ pub struct RemoteRepos {
 }
 
 impl RemoteRepos {
+    /// Shows `repos` as the list of the account with this keyring key, without asking the API.
+    #[cfg(test)]
+    pub fn preload(&mut self, key: String, repos: Vec<RemoteRepo>) {
+        self.account = Some(key.clone());
+        self.lists.insert(key, repos);
+    }
+
     fn load(&mut self, sv: &Services<'_>, settings: &Settings, key: &str) {
         let Some(account) = settings
             .accounts
@@ -197,62 +267,7 @@ impl RemoteRepos {
                             || r.description.to_lowercase().contains(&needle)
                     }) {
                         let url = repo.clone_url(&account).to_owned();
-                        let frame = egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .corner_radius(egui::CornerRadius::same(theme::RADIUS));
-                        let response = frame
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(&repo.full_name).strong());
-                                            let visibility = if repo.private {
-                                                tr(i18n::PRIVATE)
-                                            } else {
-                                                tr(i18n::PUBLIC)
-                                            };
-                                            ui.label(
-                                                RichText::new(visibility).small().color(p.muted),
-                                            );
-                                        });
-                                        if !repo.description.is_empty() {
-                                            ui.label(
-                                                RichText::new(&repo.description)
-                                                    .small()
-                                                    .color(p.muted),
-                                            );
-                                        }
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.button(tr(i18n::CLONE)).clicked() {
-                                            out.push(RemoteOut::Clone(url.clone()));
-                                        }
-                                        if !repo.web_url.is_empty()
-                                            && ui.button(tr(i18n::OPEN_IN_BROWSER)).clicked()
-                                        {
-                                            ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                                repo.web_url.clone(),
-                                            ));
-                                        }
-                                    });
-                                });
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if response.double_clicked() {
-                            out.push(RemoteOut::Clone(url.clone()));
-                        }
-                        response.context_menu(|ui| {
-                            if ui.button(tr(i18n::CLONE)).clicked() {
-                                out.push(RemoteOut::Clone(url.clone()));
-                                ui.close();
-                            }
-                            if ui.button(tr(i18n::COPY_CLONE_URL)).clicked() {
-                                ui.ctx().copy_text(url.clone());
-                                ui.close();
-                            }
-                        });
+                        repo_row(ui, repo, &url, out);
                     }
                 });
         }
@@ -328,5 +343,86 @@ impl RemoteRepos {
         } else if close || (modal.should_close() && !busy) {
             self.create = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn repo() -> RemoteRepo {
+        RemoteRepo {
+            full_name: "owner/name".into(),
+            description: "A repository".into(),
+            private: false,
+            https_url: "https://example.com/owner/name.git".into(),
+            ssh_url: "git@example.com:owner/name.git".into(),
+            web_url: "https://example.com/owner/name".into(),
+        }
+    }
+
+    fn harness() -> Harness<'static, Vec<RemoteOut>> {
+        let repo = repo();
+        // Every event is a step of its own: a short one keeps two clicks within a double click.
+        Harness::builder().with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, out: &mut Vec<RemoteOut>| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| repo_row(ui, &repo, &repo.https_url, out));
+            },
+            Vec::new(),
+        )
+    }
+
+    fn cloned(out: &[RemoteOut]) -> Vec<&str> {
+        out.iter()
+            .filter_map(|o| match o {
+                RemoteOut::Clone(url) => Some(url.as_str()),
+                RemoteOut::OpenAccounts => None,
+            })
+            .collect()
+    }
+
+    // The buttons used to do nothing: the row registered its click after them and took it.
+    #[test]
+    fn the_clone_button_clones_with_one_click() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label(tr(i18n::CLONE)).click();
+        h.run();
+        assert_eq!(cloned(h.state()), ["https://example.com/owner/name.git"]);
+    }
+
+    #[test]
+    fn the_open_in_browser_button_opens_the_web_page() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label(tr(i18n::OPEN_IN_BROWSER)).click();
+        h.step();
+        let opened: Vec<&str> = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::OpenUrl(o) => Some(o.url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, ["https://example.com/owner/name"]);
+        assert!(cloned(h.state()).is_empty());
+    }
+
+    #[test]
+    fn a_double_click_on_the_row_clones() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label("owner/name").click();
+        h.step();
+        h.get_by_label("owner/name").click();
+        h.run();
+        assert_eq!(cloned(h.state()), ["https://example.com/owner/name.git"]);
     }
 }

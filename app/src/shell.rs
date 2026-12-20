@@ -989,6 +989,10 @@ impl Shell {
                 self.prefs.open = false;
                 self.active = Active::Home;
             }
+            Some(TabEvent::New) => {
+                self.prefs.open = false;
+                self.active = Active::Home;
+            }
             Some(TabEvent::Select(i)) if i <= repos => {
                 self.prefs.open = false;
                 self.active = Active::Repo(i - 1);
@@ -1628,5 +1632,68 @@ mod tests {
         h.get_by_label(&format!("v{}", update::current())).click();
         settle(&mut h, |s| s.prefs.section == Section::About);
         assert!(h.query_all_by_label_contains(update::current()).count() >= 2);
+    }
+
+    /// The Remote tab of the repository browser, with an account whose list is already loaded.
+    fn remote_list(h: &mut Harness<'_, Option<Shell>>) {
+        let account = thundergit_core::settings::Account {
+            host: "github.com".into(),
+            user: "owner".into(),
+            ..Default::default()
+        };
+        let key = account.secret_key();
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.settings.accounts.push(account);
+        shell.home.remote_tab = true;
+        shell.home.remote.preload(
+            key,
+            vec![crate::hosting::RemoteRepo {
+                full_name: "owner/name".into(),
+                description: String::new(),
+                private: false,
+                https_url: "https://github.com/owner/name.git".into(),
+                ssh_url: "git@github.com:owner/name.git".into(),
+                web_url: "https://github.com/owner/name".into(),
+            }],
+        );
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn the_buttons_of_a_remote_repository_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(&dir.path().join("config"));
+        remote_list(&mut h);
+        h.get_by_label(tr(i18n::OPEN_IN_BROWSER)).click();
+        h.step();
+        let opened = h.output().platform_output.commands.iter().any(|c| {
+            matches!(c, egui::OutputCommand::OpenUrl(o) if o.url == "https://github.com/owner/name")
+        });
+        assert!(opened, "Open in browser didn't open the page");
+        h.run_steps(3);
+        // Two buttons are called Clone: the one at the top and the repository's.
+        let clone = h.query_all_by_label(tr(i18n::CLONE)).last().unwrap();
+        clone.click();
+        h.run_steps(3);
+        let shell = h.state().as_ref().unwrap();
+        assert_eq!(
+            shell.home.clone.as_ref().map(|c| c.url.as_str()),
+            Some("https://github.com/owner/name.git")
+        );
+    }
+
+    #[test]
+    fn the_plus_after_the_tabs_opens_the_repository_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "a\n")]);
+        let mut h = harness(&dir.path().join("config"));
+        open(&mut h, &path, 1);
+        assert_eq!(h.state().as_ref().unwrap().active, Active::Repo(0));
+        h.get_by_label(tr(i18n::OPEN_ANOTHER_REPO)).click();
+        h.run_steps(3);
+        let shell = h.state().as_ref().unwrap();
+        assert_eq!(shell.active, Active::Home);
+        // The repository stays open in its tab.
+        assert_eq!(shell.tabs.len(), 1);
     }
 }

@@ -377,11 +377,14 @@ impl Home {
                     ui.selectable_value(&mut self.remote_tab, false, tr(i18n::LOCAL_REPOSITORIES));
                     ui.selectable_value(&mut self.remote_tab, true, tr(i18n::REMOTE_REPOSITORIES));
                     ui.add_space(12.0);
-                    ui.add(
-                        TextEdit::singleline(&mut self.filter)
-                            .hint_text(tr(i18n::SEARCH_REPOSITORIES))
-                            .desired_width(260.0),
-                    );
+                    // The Remote tab has a search of its own, next to the account.
+                    if !self.remote_tab {
+                        ui.add(
+                            TextEdit::singleline(&mut self.filter)
+                                .hint_text(tr(i18n::SEARCH_REPOSITORIES))
+                                .desired_width(260.0),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(tr(i18n::CREATE_REPO)).clicked() {
                             self.new_init(None);

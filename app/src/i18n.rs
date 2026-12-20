@@ -356,6 +356,7 @@ texts! {
     RENAME = "Renombrar", "Canvia el nom", "Rename";
     REPORT_ISSUE = "Informar de un problema", "Informa d'un problema", "Report a problem";
     REPOSITORIES = "Repositorios", "Repositoris", "Repositories";
+    OPEN_ANOTHER_REPO = "Abrir otro repositorio", "Obrir un altre repositori", "Open another repository";
     REPO_SETTINGS = "Ajustes del repositorio", "Configuració del repositori", "Repository settings";
     REPO_SETTINGS_HELP = "Remotos, identidad, ignorados y configuración de este repositorio", "Remots, identitat, ignorats i configuració d'aquest repositori", "Remotes, identity, ignores and config of this repository";
     RESET = "Reset", "Reset", "Reset";

@@ -1,5 +1,6 @@
-//! Tab bar (repositories and settings). Tabs are reordered by dragging and the right button opens
-//! a menu with Duplicate (if the tab allows it) and Close.
+//! Tab bar (repositories and settings). Tabs are reordered by dragging, the right button opens
+//! a menu with Duplicate (if the tab allows it) and Close, and the "+" after them opens the
+//! repository list.
 
 use super::icons::{self, Icon};
 use super::list::line_job;
@@ -46,6 +47,8 @@ pub enum TabEvent {
     Select(usize),
     Close(usize),
     Duplicate(usize),
+    /// The "+" after the tabs: opens the repository list to open another one.
+    New,
     /// Dragged from `from` to `to` (final position, already without the tab in its old place).
     Move {
         from: usize,
@@ -83,6 +86,16 @@ pub fn tabs(ui: &mut Ui, salt: &str, items: &[Tab<'_>], active: usize) -> Option
                         event = Some(e);
                     }
                 }
+                ui.add_space(4.0);
+                ui.allocate_ui(vec2(24.0, HEIGHT), |ui| {
+                    ui.centered_and_justified(|ui| {
+                        if icons::icon_button(ui, &icons::PLUS, tr(i18n::OPEN_ANOTHER_REPO))
+                            .clicked()
+                        {
+                            event = Some(TabEvent::New);
+                        }
+                    });
+                });
                 let pointer = ui.input(|i| i.pointer.latest_pos());
                 if let (Some(from), Some(pointer)) = (dragging.or(dropped), pointer) {
                     let slot = rects.iter().filter(|r| r.center().x < pointer.x).count();

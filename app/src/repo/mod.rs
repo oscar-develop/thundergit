@@ -763,12 +763,18 @@ impl RepoTab {
             separator(ui);
             let behind = self.info.as_ref().map_or(0, |i| i.behind);
             let ahead = self.info.as_ref().map_or(0, |i| i.ahead);
-            let pull = badge(tr(i18n::PULL), behind);
-            if tool(ui, &icons::PULL, &pull, tr(i18n::PULL_HELP)).clicked() {
+            if tool_count(
+                ui,
+                &icons::PULL,
+                tr(i18n::PULL),
+                tr(i18n::PULL_HELP),
+                behind,
+            )
+            .clicked()
+            {
                 acts.push(Action::Dialog(dialogs::Dialog::pull(&data, cx.settings)));
             }
-            let push = badge(tr(i18n::PUSH), ahead);
-            if tool(ui, &icons::PUSH, &push, tr(i18n::PUSH_HELP)).clicked() {
+            if tool_count(ui, &icons::PUSH, tr(i18n::PUSH), tr(i18n::PUSH_HELP), ahead).clicked() {
                 acts.push(Action::Dialog(dialogs::Dialog::push(&data)));
             }
             if tool(ui, &icons::FETCH, tr(i18n::FETCH), tr(i18n::FETCH_HELP)).clicked() {
@@ -1308,23 +1314,35 @@ pub fn short(rev: &str) -> &str {
     }
 }
 
-fn badge(text: &str, n: u32) -> String {
-    if n > 0 {
-        format!("{text} {n}")
+/// The number in a toolbar badge: up to 99, then "99+".
+fn badge(n: u32) -> String {
+    if n > 99 {
+        "99+".to_owned()
     } else {
-        text.to_owned()
+        n.to_string()
     }
 }
 
 /// A toolbar button: icon above, label below.
 fn tool(ui: &mut Ui, icon: &Icon, label: &str, help: &str) -> egui::Response {
+    tool_count(ui, icon, label, help, 0)
+}
+
+/// A toolbar button with a round badge on the top right corner of its icon when `count` is not 0:
+/// the commits to pull or push. Accent, not red: it is work to do, not an error.
+fn tool_count(ui: &mut Ui, icon: &Icon, label: &str, help: &str, count: u32) -> egui::Response {
     let p = palette(ui);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::small(), p.ink);
     let width = galley.size().x.max(30.0) + 14.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let name = if count > 0 {
+        format!("{label} ({count})")
+    } else {
+        label.to_owned()
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let enabled = ui.is_enabled();
     if enabled && (response.hovered() || response.has_focus()) {
         ui.painter().rect_filled(rect, 6.0, p.hover);
@@ -1337,6 +1355,25 @@ fn tool(ui: &mut Ui, icon: &Icon, label: &str, help: &str) -> egui::Response {
     let icon_rect =
         egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 14.0), vec2(20.0, 20.0));
     icons::paint(ui.painter(), icon_rect, icon, color);
+    if count > 0 {
+        let text = ui.painter().layout_no_wrap(
+            badge(count),
+            egui::FontId::proportional(10.0),
+            p.on_accent,
+        );
+        let size = vec2((text.size().x + 8.0).max(16.0), 16.0);
+        let pill = egui::Rect::from_center_size(icon_rect.right_top() + vec2(3.0, 1.0), size);
+        // A ring of the background colour keeps it apart from the icon.
+        ui.painter().rect(
+            pill,
+            8.0,
+            p.accent,
+            egui::Stroke::new(1.5, p.bg),
+            egui::StrokeKind::Outside,
+        );
+        ui.painter()
+            .galley(pill.center() - text.size() / 2.0, text, p.on_accent);
+    }
     ui.painter().galley(
         egui::pos2(
             rect.center().x - galley.size().x / 2.0,
@@ -1393,8 +1430,8 @@ mod tests {
         let hash = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(short(hash), "01234567");
         assert_eq!(short("main"), "main");
-        assert_eq!(badge("Push", 0), "Push");
-        assert_eq!(badge("Push", 3), "Push 3");
+        assert_eq!(badge(3), "3");
+        assert_eq!(badge(120), "99+");
         assert!(when(0).starts_with("19"));
     }
 }
