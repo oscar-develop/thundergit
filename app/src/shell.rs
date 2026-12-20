@@ -404,6 +404,13 @@ impl Shell {
                     self.detect_tools();
                 }
                 self.repos = repos;
+                // Tabs opened before the list was read (from the command line) take their
+                // saved name.
+                for tab in &mut self.tabs {
+                    if let Some(entry) = self.repos.iter().find(|r| r.path == tab.path) {
+                        tab.name.clone_from(&entry.name);
+                    }
+                }
                 self.loaded = true;
                 self.restore(session);
                 if self.check_updates && self.settings.check_updates {
@@ -492,13 +499,22 @@ impl Shell {
     }
 
     fn start_tab(&mut self, path: PathBuf, view: View) -> usize {
-        let tab = RepoTab::start(
+        // The tab shows the name given in the list (by default, the folder's).
+        let name = self
+            .repos
+            .iter()
+            .find(|r| r.path == path)
+            .map(|r| r.name.clone());
+        let mut tab = RepoTab::start(
             path,
             Arc::clone(&self.git),
             &self.cx.runtime,
             Arc::clone(&self.cx.waker),
             view,
         );
+        if let Some(name) = name {
+            tab.name = name;
+        }
         self.tabs.push(tab);
         self.tabs.len() - 1
     }
@@ -638,6 +654,10 @@ impl Shell {
                         } else {
                             name
                         };
+                        // Its tab, if open, takes the new name at once.
+                        for tab in self.tabs.iter_mut().filter(|t| t.path == path) {
+                            tab.name.clone_from(&entry.name);
+                        }
                         changed = true;
                     }
                 }
@@ -874,6 +894,11 @@ impl Shell {
         let settings_open = self.prefs.open;
         let p = palette(ui);
         let repo_names: Vec<String> = self.tabs.iter().map(|t| t.name.clone()).collect();
+        let folders: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| t.path.display().to_string())
+            .collect();
         let subtitles: Vec<String> = self
             .tabs
             .iter()
@@ -908,6 +933,10 @@ impl Shell {
                 icon: Some(icons::BRANCH),
                 subtitle: (!subtitles[i].is_empty()).then_some(subtitles[i].as_str()),
                 dot,
+                pull: tab.info.as_ref().map_or(0, |i| i.behind),
+                push: tab.info.as_ref().map_or(0, |i| i.ahead),
+                hint: Some(folders[i].as_str()),
+                renamable: true,
                 ..Tab::new(&repo_names[i])
             });
         }
@@ -1001,6 +1030,11 @@ impl Shell {
                 self.prefs.open = false;
                 self.active = Active::Gallery;
             }
+            Some(TabEvent::Rename(i)) if i >= 1 && i <= repos => {
+                if let Some(tab) = self.tabs.get(i - 1) {
+                    self.home.rename(tab.path.clone(), tab.name.clone());
+                }
+            }
             Some(TabEvent::Close(i)) if i >= 1 && i <= repos => self.ask_close_tab(i - 1),
             Some(TabEvent::Close(i)) if i == settings_index && settings_open => {
                 self.prefs.open = false
@@ -1046,6 +1080,9 @@ impl Shell {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+        if let Some(out) = self.home.edit_dialog(ctx) {
+            self.home_outputs(vec![out]);
         }
         self.prompt_dialog(ctx);
         if self.shortcuts_open {
@@ -1695,5 +1732,24 @@ mod tests {
         assert_eq!(shell.active, Active::Home);
         // The repository stays open in its tab.
         assert_eq!(shell.tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_renamed_repository_keeps_its_name_in_the_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "a\n")]);
+        let mut h = harness(&dir.path().join("config"));
+        open(&mut h, &path, 1);
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.home_outputs(vec![HomeOut::Rename(path.clone(), "Shop · backend".into())]);
+        assert_eq!(tab(shell).name, "Shop · backend");
+        // Reopened, the tab takes the saved name again.
+        shell.close_tab(0);
+        shell.open_repo(&path);
+        assert_eq!(tab(shell).name, "Shop · backend");
+        // Empty goes back to the folder's name.
+        shell.home_outputs(vec![HomeOut::Rename(path.clone(), String::new())]);
+        let folder = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(tab(shell).name, folder);
     }
 }

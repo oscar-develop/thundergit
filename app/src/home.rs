@@ -615,6 +615,65 @@ impl Home {
         response
     }
 
+    /// Asks for a repository's name, the one shown in the list and in its tab (also from the
+    /// tab's menu, so it works on any screen).
+    pub fn rename(&mut self, path: PathBuf, name: String) {
+        self.editing = Some((path, name, false));
+    }
+
+    /// The dialog to rename a repository or move it to a group. The shell shows it on every
+    /// screen, since a tab can open it too.
+    pub fn edit_dialog(&mut self, ctx: &egui::Context) -> Option<HomeOut> {
+        let (path, value, folder) = self.editing.as_mut()?;
+        let mut close = false;
+        let mut save = false;
+        let title = if *folder {
+            tr(i18n::MOVE_TO_FOLDER)
+        } else {
+            tr(i18n::RENAME)
+        };
+        let modal = dialog(ctx, "edit-repo").show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(title);
+            ui.add_space(8.0);
+            let response = ui.add(
+                TextEdit::singleline(value)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(if *folder { tr(i18n::NO_FOLDER) } else { "" }),
+            );
+            response.request_focus();
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+            if !*folder {
+                ui.add_space(4.0);
+                ui.label(RichText::new(tr(i18n::RENAME_HINT)).small().weak());
+                ui.label(RichText::new(path.display().to_string()).small().weak());
+            }
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::primary_button(ui, tr(i18n::SAVE))).clicked() {
+                    save = true;
+                }
+                if ui.button(tr(i18n::CANCEL)).clicked() {
+                    close = true;
+                }
+            });
+        });
+        let out = save.then(|| {
+            let value = value.trim().to_owned();
+            if *folder {
+                HomeOut::SetFolder(path.clone(), value)
+            } else {
+                HomeOut::Rename(path.clone(), value)
+            }
+        });
+        if save || close || modal.should_close() {
+            self.editing = None;
+        }
+        out
+    }
+
     #[allow(clippy::too_many_lines)]
     fn dialogs(
         &mut self,
@@ -914,50 +973,6 @@ impl Home {
             }
             if add || close || modal.should_close() {
                 self.found = None;
-            }
-        }
-
-        if let Some((path, value, folder)) = &mut self.editing {
-            let mut close = false;
-            let mut save = false;
-            let title = if *folder {
-                tr(i18n::MOVE_TO_FOLDER)
-            } else {
-                tr(i18n::RENAME)
-            };
-            let modal = dialog(ctx, "edit-repo").show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.heading(title);
-                ui.add_space(8.0);
-                let response = ui.add(
-                    TextEdit::singleline(value)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(if *folder { tr(i18n::NO_FOLDER) } else { "" }),
-                );
-                response.request_focus();
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    save = true;
-                }
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::primary_button(ui, tr(i18n::SAVE))).clicked() {
-                        save = true;
-                    }
-                    if ui.button(tr(i18n::CANCEL)).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            if save {
-                let value = value.trim().to_owned();
-                out.push(if *folder {
-                    HomeOut::SetFolder(path.clone(), value)
-                } else {
-                    HomeOut::Rename(path.clone(), value)
-                });
-            }
-            if save || close || modal.should_close() {
-                self.editing = None;
             }
         }
 

@@ -1314,15 +1314,6 @@ pub fn short(rev: &str) -> &str {
     }
 }
 
-/// The number in a toolbar badge: up to 99, then "99+".
-fn badge(n: u32) -> String {
-    if n > 99 {
-        "99+".to_owned()
-    } else {
-        n.to_string()
-    }
-}
-
 /// A toolbar button: icon above, label below.
 fn tool(ui: &mut Ui, icon: &Icon, label: &str, help: &str) -> egui::Response {
     tool_count(ui, icon, label, help, 0)
@@ -1357,7 +1348,7 @@ fn tool_count(ui: &mut Ui, icon: &Icon, label: &str, help: &str, count: u32) -> 
     icons::paint(ui.painter(), icon_rect, icon, color);
     if count > 0 {
         let text = ui.painter().layout_no_wrap(
-            badge(count),
+            crate::widgets::tabs::count_text(count),
             egui::FontId::proportional(10.0),
             p.on_accent,
         );
@@ -1430,8 +1421,6 @@ mod tests {
         let hash = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(short(hash), "01234567");
         assert_eq!(short("main"), "main");
-        assert_eq!(badge(3), "3");
-        assert_eq!(badge(120), "99+");
         assert!(when(0).starts_with("19"));
     }
 }

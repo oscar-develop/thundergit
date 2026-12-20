@@ -1,15 +1,21 @@
 //! Tab bar (repositories and settings). Tabs are reordered by dragging, the right button opens
-//! a menu with Duplicate (if the tab allows it) and Close, and the "+" after them opens the
-//! repository list.
+//! a menu with Rename and Duplicate (if the tab allows them) and Close, and the "+" after them
+//! opens the repository list. A repository tab shows the commits to pull and push, so they are
+//! seen without opening it.
+
+use std::sync::Arc;
 
 use super::icons::{self, Icon};
 use super::list::line_job;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
 use eframe::egui::{
-    Color32, CornerRadius, CursorIcon, PointerButton, Rect, Role, ScrollArea, Sense, Stroke, Ui,
-    WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
+    Color32, CornerRadius, CursorIcon, FontId, Galley, PointerButton, Rect, Role, ScrollArea,
+    Sense, Stroke, Ui, WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
+
+/// Size of the pull and push icons in a tab.
+const COUNT_ICON: f32 = 13.0;
 
 const HEIGHT: f32 = 36.0;
 const MAX_TITLE: f32 = 200.0;
@@ -23,6 +29,13 @@ pub struct Tab<'a> {
     pub icon: Option<Icon>,
     /// Status dot next to the title.
     pub dot: Option<Color32>,
+    /// Commits to pull and to push: a badge each when not 0.
+    pub pull: u32,
+    pub push: u32,
+    /// Shown when hovering the tab (the repository's folder).
+    pub hint: Option<&'a str>,
+    /// Offers "Rename" in the right-click menu.
+    pub renamable: bool,
     /// Offers "Duplicate" in the right-click menu.
     pub duplicable: bool,
     /// Shows the close button; the repository list is always there.
@@ -36,6 +49,10 @@ impl<'a> Tab<'a> {
             subtitle: None,
             icon: None,
             dot: None,
+            pull: 0,
+            push: 0,
+            hint: None,
+            renamable: false,
             duplicable: false,
             closable: true,
         }
@@ -46,6 +63,7 @@ impl<'a> Tab<'a> {
 pub enum TabEvent {
     Select(usize),
     Close(usize),
+    Rename(usize),
     Duplicate(usize),
     /// The "+" after the tabs: opens the repository list to open another one.
     New,
@@ -155,8 +173,27 @@ fn one(
     let title = galley.size();
     let text_width = title.x.max(sub.as_ref().map_or(0.0, |s| s.size().x));
     let lead = if tab.icon.is_some() { 22.0 } else { 0.0 };
-    let trail = if tab.dot.is_some() { 14.0 } else { 0.0 };
-    let width = 12.0 + lead + text_width + trail + if tab.closable { 32.0 } else { 12.0 };
+    let dot_width = if tab.dot.is_some() { 14.0 } else { 0.0 };
+    let counts: Vec<(&Icon, Arc<Galley>)> = [(&icons::PULL, tab.pull), (&icons::PUSH, tab.push)]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(icon, n)| {
+            let text =
+                ui.painter()
+                    .layout_no_wrap(count_text(n), FontId::proportional(10.0), p.on_accent);
+            (icon, text)
+        })
+        .collect();
+    let counts_width: f32 = counts
+        .iter()
+        .map(|(_, t)| 6.0 + COUNT_ICON + 1.0 + pill_width(t))
+        .sum();
+    let width = 12.0
+        + lead
+        + text_width
+        + dot_width
+        + counts_width
+        + if tab.closable { 32.0 } else { 12.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, tab.title));
     let hovered = response.contains_pointer();
@@ -211,6 +248,18 @@ fn one(
     if let Some(dot) = tab.dot {
         painter.circle_filled(pos2(x + text_width + 9.0, y), 3.0, dot);
     }
+    // Pull and push, as in the repository's toolbar: the arrow and the number in an accent pill.
+    let mut cx = x + text_width + dot_width;
+    for (icon, text) in counts {
+        cx += 6.0;
+        let at = Rect::from_min_size(pos2(cx, y - COUNT_ICON / 2.0), vec2(COUNT_ICON, COUNT_ICON));
+        icons::paint(painter, at, icon, p.accent);
+        cx += COUNT_ICON + 1.0;
+        let pill = Rect::from_min_size(pos2(cx, y - 8.0), vec2(pill_width(&text), 16.0));
+        painter.rect_filled(pill, 8.0, p.accent);
+        painter.galley(pill.center() - text.size() / 2.0, text, p.on_accent);
+        cx = pill.right();
+    }
 
     let close = Rect::from_center_size(pos2(rect.right() - 17.0, y), vec2(18.0, 18.0));
     let button = ui.interact(close, response.id.with("close"), Sense::click());
@@ -224,8 +273,15 @@ fn one(
         }
         icons::paint(ui.painter(), close.shrink(3.0), &icons::CLOSE, p.muted);
     }
+    let response = match tab.hint {
+        Some(hint) if !response.dragged() => response.on_hover_text(hint),
+        _ => response,
+    };
     let mut menu = None;
     response.context_menu(|ui| {
+        if tab.renamable && ui.button(tr(i18n::RENAME)).clicked() {
+            menu = Some(TabEvent::Rename(index));
+        }
         if tab.duplicable && ui.button(tr(i18n::DUPLICATE)).clicked() {
             menu = Some(TabEvent::Duplicate(index));
         }
@@ -244,9 +300,28 @@ fn one(
     (rect, response, event)
 }
 
+/// The number in a badge: up to 99, then "99+".
+pub fn count_text(n: u32) -> String {
+    if n > 99 {
+        "99+".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
+fn pill_width(text: &Galley) -> f32 {
+    (text.size().x + 8.0).max(16.0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::move_tab;
+    use super::{count_text, move_tab};
+
+    #[test]
+    fn counts_are_capped() {
+        assert_eq!(count_text(3), "3");
+        assert_eq!(count_text(120), "99+");
+    }
 
     #[test]
     fn moving_keeps_the_active_tab() {

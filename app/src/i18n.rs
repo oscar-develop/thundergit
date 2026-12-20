@@ -354,6 +354,7 @@ texts! {
     REMOVE_REMOTE = "Quitar el remoto", "Treu el remot", "Remove remote";
     REMOVE_REMOTE_BODY = "Se quitará el remoto y sus ramas remotas de este repositorio. El servidor no se toca.", "Es traurà el remot i les seves branques remotes d'aquest repositori. El servidor no es toca.", "The remote and its remote branches will be removed from this repository. The server is not touched.";
     RENAME = "Renombrar", "Canvia el nom", "Rename";
+    RENAME_HINT = "Es el nombre de la lista y de la pestaña; la carpeta no cambia. Vacío, el de la carpeta.", "És el nom de la llista i de la pestanya; la carpeta no canvia. Buit, el de la carpeta.", "It is the name in the list and in the tab; the folder does not change. Empty, the folder's.";
     REPORT_ISSUE = "Informar de un problema", "Informa d'un problema", "Report a problem";
     REPOSITORIES = "Repositorios", "Repositoris", "Repositories";
     OPEN_ANOTHER_REPO = "Abrir otro repositorio", "Obrir un altre repositori", "Open another repository";
