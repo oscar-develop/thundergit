@@ -311,7 +311,12 @@ async fn read_stderr(
                 }
             }
             None if !text.trim().is_empty() => {
-                if let Some(report) = &progress {
+                // Warnings and hints (`LF will be replaced by CRLF`…) are not what it is doing:
+                // they stay in the output but are not shown as progress.
+                let advice = ["warning:", "hint:"]
+                    .iter()
+                    .any(|p| text.trim_start().starts_with(p));
+                if !advice && let Some(report) = &progress {
                     report(Progress::message(text.trim()));
                 }
                 kept.push_str(text.trim_end());

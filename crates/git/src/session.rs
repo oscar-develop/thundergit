@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use thundergit_core::link::{Emitter, RequestId, Slots, UiLink, Waker, WorkerLink, link};
 use thundergit_core::{Text, UiError};
@@ -21,7 +22,11 @@ use crate::ops::{self, Op, OpContext};
 use crate::progress::Progress;
 use crate::read;
 use crate::status::{self, Status};
-use crate::watch::Watcher;
+use crate::watch::{Change, Watcher};
+
+/// How long after one of our operations the changes in `.git` are taken as its own: the watcher
+/// waits 300 ms of quiet before it tells.
+const OWN_CHANGES: Duration = Duration::from_millis(1500);
 
 pub const OPEN_FAILED: Text = Text::new(
     "No se ha podido abrir el repositorio",
@@ -132,11 +137,36 @@ struct Shared {
     state: Mutex<InProgress>,
     git_dir: Mutex<PathBuf>,
     op_cancel: Mutex<Option<CancellationToken>>,
+    /// Whether one of our operations is running, and when the last one ended: the changes it
+    /// makes inside `.git` are already refreshed by the write queue, so the watcher skips them.
+    own_write: Mutex<(bool, Option<Instant>)>,
 }
 
 impl Shared {
     async fn emit(&self, id: RequestId, evt: RepoEvt) {
         let _ = self.emitter.send(id, evt).await;
+    }
+
+    /// Marks the start or the end of one of our operations.
+    fn writing(&self, running: bool) {
+        let mut own = self
+            .own_write
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        own.0 = running;
+        own.1 = Some(Instant::now());
+    }
+
+    /// Whether a change seen by the watcher comes from our own operation and needs no refresh.
+    fn own_change(&self, change: Change) -> bool {
+        if change.worktree {
+            return false;
+        }
+        let own = self
+            .own_write
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        own.0 || own.1.is_some_and(|end| end.elapsed() < OWN_CHANGES)
     }
 
     fn git_dir(&self) -> PathBuf {
@@ -177,6 +207,7 @@ impl RepoSession {
             state: Mutex::new(InProgress::None),
             git_dir: Mutex::new(path.join(".git")),
             op_cancel: Mutex::new(None),
+            own_write: Mutex::new((false, None)),
         });
         runtime.spawn(run(worker, shared, stop.clone()));
         Self {
@@ -230,7 +261,11 @@ async fn run(
     // Outside changes ask for a refresh; many in a row become one.
     let watcher = {
         let shared = Arc::clone(&shared);
-        Watcher::start(&workdir, &git_dir, move |_| shared.refresh.notify_one())
+        Watcher::start(&workdir, &git_dir, move |change| {
+            if !shared.own_change(change) {
+                shared.refresh.notify_one();
+            }
+        })
     };
     let _watcher = watcher
         .inspect_err(|e| ::log::warn!("the folder cannot be watched: {e}"))
@@ -442,6 +477,30 @@ async fn refresh(shared: &Arc<Shared>) {
     shared.emit(id, RepoEvt::Refs(refs)).await;
 }
 
+/// Reads only the status and what depends on it, after an operation that only touched the index.
+async fn refresh_status(shared: &Arc<Shared>) {
+    let id = RequestId::UNSOLICITED;
+    let status = match status::read(&shared.git, &shared.path).await {
+        Ok(status) => status,
+        Err(e) => {
+            shared.emit(id, RepoEvt::Failed(e.ui(READ_FAILED))).await;
+            return;
+        }
+    };
+    let path = shared.path.clone();
+    let status_for_info = status.clone();
+    let info = tokio::task::spawn_blocking(move || {
+        let repo = read::open(&path)?.to_thread_local();
+        Ok::<_, GitError>(read::info(&repo, &status_for_info))
+    })
+    .await;
+    shared.emit(id, RepoEvt::Status(status)).await;
+    if let Ok(Ok(info)) = info {
+        *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = info.state;
+        shared.emit(id, RepoEvt::Info(info)).await;
+    }
+}
+
 fn walk_log(shared: &Shared, id: RequestId, query: &LogQuery, cancel: &CancellationToken) {
     let emitter = &shared.emitter;
     let repo = match read::open(&shared.path) {
@@ -536,6 +595,7 @@ async fn writer(
             .op_cancel
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(cancel.clone());
+        shared.writing(true);
         shared.emit(id, RepoEvt::OpStarted(op.name())).await;
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<Progress>();
         let progress: OnProgress = Arc::new(move |p| {
@@ -566,7 +626,13 @@ async fn writer(
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         // The window gets the new state before the result, so what it shows is never stale.
-        refresh(&shared).await;
+        // Staging and the like only need the status, which is much quicker than everything.
+        if op.index_only() && result.is_ok() {
+            refresh_status(&shared).await;
+        } else {
+            refresh(&shared).await;
+        }
+        shared.writing(false);
         let result = result.map_err(|e| OpFailure {
             op: op.name(),
             cancelled: matches!(e, GitError::Cancelled),

@@ -1114,8 +1114,9 @@ impl Shell {
                     .password(secret)
                     .desired_width(f32::INFINITY),
             );
-            edit.request_focus();
+            // Enter is read before asking for the focus again, which would hide that it was lost.
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            edit.request_focus();
             if secret {
                 ui.add_space(4.0);
                 ui.checkbox(&mut asking.remember, tr(i18n::REMEMBER_IN_KEYRING));
@@ -1390,6 +1391,8 @@ const SHORTCUTS: &[(&str, thundergit_core::Text)] = &[
     ("Ctrl+Shift+B", i18n::SHORTCUT_BRANCH),
     ("Ctrl+Shift+S", i18n::SHORTCUT_STASH),
     ("Space", i18n::SHORTCUT_STAGE),
+    ("Ctrl+Click / Shift+Click", i18n::SHORTCUT_MULTI),
+    ("Ctrl+A", i18n::SHORTCUT_SELECT_ALL),
     ("Ctrl+Tab / Ctrl+Shift+Tab", i18n::SHORTCUT_TABS),
     ("Ctrl+W", i18n::SHORTCUT_CLOSE_TAB),
     ("Ctrl+T", i18n::SHORTCUT_HOME),

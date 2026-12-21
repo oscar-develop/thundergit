@@ -11,6 +11,10 @@ pub struct Confirm {
     action: String,
     expected: Option<String>,
     typed: String,
+    /// A box that turns it into its forced form (`git branch -D`…), with what must be typed
+    /// then.
+    force: Option<(String, String, Option<String>)>,
+    pub forced: bool,
 }
 
 impl Confirm {
@@ -25,12 +29,26 @@ impl Confirm {
             action: action.into(),
             expected: None,
             typed: String::new(),
+            force: None,
+            forced: false,
         }
     }
 
     /// For what is truly irreversible: this text has to be typed.
     pub fn type_to_confirm(mut self, text: impl Into<String>) -> Self {
         self.expected = Some(text.into());
+        self
+    }
+
+    /// Offers the forced form with a box labelled `label`; once ticked, `typed` (if any) has to be
+    /// typed.
+    pub fn with_force(
+        mut self,
+        label: impl Into<String>,
+        warning: impl Into<String>,
+        typed: Option<String>,
+    ) -> Self {
+        self.force = Some((label.into(), warning.into(), typed));
         self
     }
 
@@ -43,7 +61,18 @@ impl Confirm {
             ui.heading(&self.title);
             ui.label(&self.body);
             let mut ready = true;
-            if let Some(expected) = &self.expected {
+            if let Some((label, warning, _)) = &self.force {
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.forced, label);
+                if self.forced {
+                    ui.label(RichText::new(warning).color(p.error).small());
+                }
+            }
+            let expected = match &self.force {
+                Some((_, _, typed)) if self.forced => typed.as_ref().or(self.expected.as_ref()),
+                _ => self.expected.as_ref(),
+            };
+            if let Some(expected) = expected {
                 ui.horizontal(|ui| {
                     ui.label(tr(i18n::TYPE_TO_CONFIRM));
                     ui.label(RichText::new(expected).monospace().strong());
@@ -62,7 +91,7 @@ impl Confirm {
                     answer = Some(false);
                 }
                 // Focus starts on Cancel: an Enter out of habit runs nothing.
-                if self.expected.is_none() && ui.memory(|m| m.focused().is_none()) {
+                if expected.is_none() && ui.memory(|m| m.focused().is_none()) {
                     cancel.request_focus();
                 }
             });

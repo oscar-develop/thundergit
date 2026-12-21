@@ -332,6 +332,20 @@ impl Op {
         )
     }
 
+    /// Whether it only moves changes between the working tree and the index: after it, the
+    /// status is enough, the refs, stashes and submodules cannot have changed.
+    pub fn index_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Stage(_)
+                | Self::StageAll
+                | Self::Unstage(_)
+                | Self::UnstageAll
+                | Self::ApplyPatch { .. }
+                | Self::Discard { .. }
+        )
+    }
+
     /// Short name for the status bar and logs.
     pub fn name(&self) -> &'static str {
         match self {

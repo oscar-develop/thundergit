@@ -641,10 +641,11 @@ impl Home {
                     .desired_width(f32::INFINITY)
                     .hint_text(if *folder { tr(i18n::NO_FOLDER) } else { "" }),
             );
-            response.request_focus();
+            // Enter is read before asking for the focus again, which would hide that it was lost.
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 save = true;
             }
+            response.request_focus();
             if !*folder {
                 ui.add_space(4.0);
                 ui.label(RichText::new(tr(i18n::RENAME_HINT)).small().weak());
@@ -766,6 +767,7 @@ impl Home {
                                     theme::primary_button(ui, tr(i18n::CLONE)),
                                 )
                                 .clicked()
+                                || (ready && !running && theme::enter_submits(ui))
                             {
                                 start = true;
                             }
@@ -901,6 +903,7 @@ impl Home {
                     if ui
                         .add_enabled(ready, theme::primary_button(ui, tr(i18n::CREATE)))
                         .clicked()
+                        || (ready && theme::enter_submits(ui))
                     {
                         start = true;
                     }

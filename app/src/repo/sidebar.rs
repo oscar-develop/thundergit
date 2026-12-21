@@ -249,7 +249,7 @@ impl Sidebar {
                 if open {
                     for tag in &data.refs.tags {
                         let response = item(ui, &Item::new(0, Some(&icons::TAG), &tag.name));
-                        if response.double_clicked() {
+                        if response.clicked() {
                             acts.push(Action::ShowCommit(tag.target));
                         }
                         response.context_menu(|ui| tag_menu(ui, &tag.name, tag.target, data, acts));
@@ -303,6 +303,9 @@ impl Sidebar {
                                         ui,
                                         &Item::new(depth + 1, Some(&icons::BRANCH), label),
                                     );
+                                    if response.clicked() {
+                                        acts.push(Action::ShowCommit(b.target));
+                                    }
                                     if response.double_clicked() {
                                         acts.push(Action::Dialog(
                                             dialogs::Dialog::checkout_remote(b),
@@ -520,6 +523,9 @@ impl Sidebar {
             Some(upstream) => response.on_hover_text(format!("{} → {upstream}", b.name)),
             None => response.on_hover_text(&b.name),
         };
+        if response.clicked() {
+            acts.push(Action::ShowCommit(b.target));
+        }
         if response.double_clicked() && !b.is_head {
             acts.push(Action::Run(Op::Checkout(b.name.clone())));
         }
@@ -606,39 +612,27 @@ fn branch_menu(ui: &mut Ui, b: &Branch, data: &Data<'_>, acts: &mut Vec<Action>)
             Action::Dialog(dialogs::Dialog::rename_branch(&name)),
         );
     }
-    if !b.is_head {
-        if ui.button(tr(i18n::DELETE)).clicked() {
-            close_with(
-                ui,
-                acts,
-                Action::Ask {
-                    title: tr(i18n::DELETE_BRANCH).to_owned(),
-                    body: format!("{}\n\n{name}", tr(i18n::DELETE_BRANCH_BODY)),
-                    button: tr(i18n::DELETE).to_owned(),
-                    op: Op::DeleteBranch {
-                        name: name.clone(),
-                        force: false,
-                    },
-                    typed: None,
+    if !b.is_head && ui.button(tr(i18n::DELETE)).clicked() {
+        close_with(
+            ui,
+            acts,
+            Action::AskForce {
+                title: tr(i18n::DELETE_BRANCH).to_owned(),
+                body: format!("{}\n\n{name}", tr(i18n::DELETE_BRANCH_BODY)),
+                button: tr(i18n::DELETE).to_owned(),
+                op: Op::DeleteBranch {
+                    name: name.clone(),
+                    force: false,
                 },
-            );
-        }
-        if ui.button(tr(i18n::DELETE_FORCE)).clicked() {
-            close_with(
-                ui,
-                acts,
-                Action::Ask {
-                    title: tr(i18n::DELETE_FORCE).to_owned(),
-                    body: format!("{}\n\n{name}", tr(i18n::DELETE_FORCE_BODY)),
-                    button: tr(i18n::DELETE).to_owned(),
-                    op: Op::DeleteBranch {
-                        name: name.clone(),
-                        force: true,
-                    },
-                    typed: Some(name.clone()),
+                label: format!("{} (-D)", tr(i18n::DELETE_FORCE)),
+                warning: tr(i18n::DELETE_FORCE_BODY).to_owned(),
+                forced: Op::DeleteBranch {
+                    name: name.clone(),
+                    force: true,
                 },
-            );
-        }
+                typed: Some(name.clone()),
+            },
+        );
     }
     ui.separator();
     if ui.button(tr(i18n::COPY_NAME)).clicked() {

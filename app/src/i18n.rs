@@ -417,7 +417,9 @@ texts! {
     SHORTCUT_PUSH = "Push", "Push", "Push";
     SHORTCUT_REFRESH = "Volver a leer el repositorio", "Torna a llegir el repositori", "Read the repository again";
     SHORTCUT_SETTINGS = "Ajustes", "Configuració", "Settings";
-    SHORTCUT_STAGE = "Preparar o quitar el archivo elegido", "Prepara o treu el fitxer triat", "Stage or unstage the chosen file";
+    SHORTCUT_STAGE = "Preparar o quitar los archivos elegidos", "Prepara o treu els fitxers triats", "Stage or unstage the chosen files";
+    SHORTCUT_MULTI = "Elegir varios archivos (sueltos o un rango)", "Tria diversos fitxers (solts o un interval)", "Choose several files (one by one or a range)";
+    SHORTCUT_SELECT_ALL = "Elegir todos los archivos de la lista", "Tria tots els fitxers de la llista", "Choose all the files of the list";
     SHORTCUT_STASH = "Stash", "Stash", "Stash";
     SHORTCUT_TABS = "Pestaña siguiente o anterior", "Pestanya següent o anterior", "Next or previous tab";
     SHORTCUT_VIEWS = "Estado, historia o búsqueda", "Estat, història o cerca", "Status, history or search";
@@ -514,7 +516,7 @@ texts! {
     NO_ACCOUNTS = "No hay ninguna cuenta.", "No hi ha cap compte.", "There are no accounts.";
     ADD_ACCOUNT = "Añadir cuenta", "Afegir compte", "Add account";
     HOST = "Servidor", "Servidor", "Server";
-    HOST_HELP = "github.com y gitlab.com, o la dirección de tu servidor.", "github.com i gitlab.com, o l'adreça del teu servidor.", "github.com and gitlab.com, or your server's address.";
+    HOST_HELP = "github.com y gitlab.com, o la dirección de tu servidor (con http:// delante si no usa HTTPS).", "github.com i gitlab.com, o l'adreça del teu servidor (amb http:// al davant si no fa servir HTTPS).", "github.com and gitlab.com, or your server's address (with http:// in front if it has no HTTPS).";
     ACCESS_TOKEN = "Token de acceso personal", "Token d'accés personal", "Personal access token";
     TOKEN_HELP = "Con permisos de repositorios, usuario y claves SSH.", "Amb permisos de repositoris, usuari i claus SSH.", "With repository, user and SSH key scopes.";
     CREATE_TOKEN = "Crear un token", "Crear un token", "Create a token";

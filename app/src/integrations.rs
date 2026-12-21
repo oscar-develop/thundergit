@@ -272,16 +272,23 @@ impl Accounts {
                         hosting::clean_host(&form.host),
                         form.protocol,
                     );
+                    let http = hosting::scheme(&form.host) == "http";
                     let token = form.token.clone();
                     let secrets = Arc::clone(sv.secrets);
                     self.adding = Some(hosting::spawn(&sv.cx.runtime, &sv.cx.waker, async move {
-                        let user = hosting::verify(provider, &host, &token).await?;
+                        let address = if http {
+                            format!("http://{host}")
+                        } else {
+                            host.clone()
+                        };
+                        let user = hosting::verify(provider, &address, &token).await?;
                         let account = Account {
                             provider,
                             host,
                             user: user.login.clone(),
                             name: user.name.clone(),
                             protocol,
+                            http,
                         };
                         let key = account.secret_key();
                         tokio::task::spawn_blocking(move || secrets.set(&key, &token))
@@ -630,6 +637,7 @@ impl SshKeys {
                         if ui
                             .add_enabled(ready, primary_button(ui, tr(i18n::CREATE)))
                             .clicked()
+                            || (ready && theme::enter_submits(ui))
                         {
                             go = true;
                         }

@@ -59,6 +59,8 @@ struct Images {
 
 pub struct DiffView {
     salt: &'static str,
+    /// Width of the buttons on the right of the toolbar last frame, so the path leaves them room.
+    buttons_width: f32,
     pub target: Option<DiffTarget>,
     options: DiffOptions,
     req: Option<RequestId>,
@@ -80,6 +82,7 @@ impl DiffView {
     pub fn new(salt: &'static str) -> Self {
         Self {
             salt,
+            buttons_width: 200.0,
             target: None,
             options: DiffOptions::default(),
             req: None,
@@ -315,13 +318,20 @@ impl DiffView {
         // Toolbar: the file, the options and the actions on the lines chosen.
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(target.path()).strong());
-            if let Some(diff) = &self.diff {
-                let (added, removed) = count(diff);
+            // The path takes what the buttons leave and is cut with an ellipsis: a long one
+            // must never push them out of the window.
+            let counts = self.diff.as_ref().map(|d| count(d));
+            let room = ui.available_width() - self.buttons_width - 90.0;
+            ui.scope(|ui| {
+                ui.set_max_width(room.max(40.0));
+                ui.add(egui::Label::new(RichText::new(target.path()).strong()).truncate())
+                    .on_hover_text(target.path());
+            });
+            if let Some((added, removed)) = counts {
                 ui.label(RichText::new(format!("+{added}")).color(p.ok).small());
                 ui.label(RichText::new(format!("−{removed}")).color(p.error).small());
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
                 let mut options = DiffOptions {
                     context: settings.diff_context,
@@ -355,7 +365,10 @@ impl DiffView {
                 if !self.selection.is_empty() && !options.ignore_whitespace {
                     self.selection_buttons(ui, mode, acts);
                 }
+                // Only what the buttons took, not the free space the layout was given.
+                ui.min_rect().width()
             });
+            self.buttons_width = right.inner;
         });
         ui.separator();
 

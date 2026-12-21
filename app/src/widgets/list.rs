@@ -5,6 +5,8 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 
+use std::collections::BTreeSet;
+
 use super::scroll::{Viewport, VirtualScroll};
 use crate::theme::palette;
 
@@ -12,6 +14,11 @@ use crate::theme::palette;
 pub struct ListState {
     pub scroll: VirtualScroll,
     pub selected: Option<usize>,
+    /// With `multi`, Ctrl+click adds or removes rows and Shift+click (or Shift+arrows) takes a
+    /// range; `marked` are the rows chosen, the `selected` one among them.
+    pub multi: bool,
+    pub marked: BTreeSet<usize>,
+    anchor: Option<usize>,
 }
 
 pub struct ListOutput {
@@ -59,6 +66,7 @@ impl ListState {
         ui.allocate_rect(spec.rect, Sense::hover());
         // The list may have shrunk since the last frame.
         self.selected = self.selected.filter(|s| *s < total);
+        self.marked.retain(|s| *s < total);
 
         let has_focus = ui.memory(|m| m.has_focus(id));
         let (mut opened, mut copy) = (None, false);
@@ -73,9 +81,12 @@ impl ListState {
                     },
                 );
             });
-            if let Some(row) = self.keyboard(ui, total) {
-                self.selected = Some(row);
+            if let Some((row, shift)) = self.keyboard(ui, total) {
+                self.choose(row, false, shift);
                 self.scroll.reveal(row);
+            }
+            if self.multi && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+                self.marked = (0..total).collect();
             }
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 opened = self.selected;
@@ -98,7 +109,11 @@ impl ListState {
         {
             response.request_focus();
             if let Some(row) = viewport.row_at(pos.y) {
-                self.selected = Some(row);
+                let mods = ui.input(|i| i.modifiers);
+                // A right click on a row already chosen keeps the choice, for its menu.
+                if !(response.secondary_clicked() && self.marked.contains(&row)) {
+                    self.choose(row, mods.command, mods.shift);
+                }
                 clicked = Some((row, pos));
                 if response.double_clicked() {
                     opened = Some(row);
@@ -112,7 +127,12 @@ impl ListState {
         for row in viewport.rows.clone() {
             if spec.highlight {
                 let rect = viewport.row_rect(row);
-                if self.selected == Some(row) {
+                let chosen = if self.marked.is_empty() {
+                    self.selected == Some(row)
+                } else {
+                    self.marked.contains(&row)
+                };
+                if chosen {
                     painter.rect_filled(rect, 0.0, p.selection);
                 } else if hovered == Some(row) {
                     painter.rect_filled(rect, 0.0, p.raised);
@@ -129,12 +149,52 @@ impl ListState {
         }
     }
 
-    fn keyboard(&self, ui: &Ui, total: usize) -> Option<usize> {
+    /// Moves the selection to `row`: alone, adding or removing it (`toggle`) or as the end of a
+    /// range from the last row chosen (`range`). Without `multi` it is always alone.
+    pub fn choose(&mut self, row: usize, toggle: bool, range: bool) {
+        self.selected = Some(row);
+        if !self.multi {
+            self.marked.clear();
+            return;
+        }
+        if range {
+            let anchor = self.anchor.unwrap_or(row);
+            self.marked = (anchor.min(row)..=anchor.max(row)).collect();
+        } else if toggle {
+            // The first Ctrl+click keeps the row that was open.
+            if self.marked.is_empty()
+                && let Some(anchor) = self.anchor
+            {
+                self.marked.insert(anchor);
+            }
+            if !self.marked.remove(&row) {
+                self.marked.insert(row);
+            }
+            self.anchor = Some(row);
+        } else {
+            self.marked = BTreeSet::from([row]);
+            self.anchor = Some(row);
+        }
+    }
+
+    /// The row the keyboard moves to, and whether Shift was held.
+    fn keyboard(&self, ui: &Ui, total: usize) -> Option<(usize, bool)> {
         let last = total.checked_sub(1)?;
         let page = self.scroll.page();
         let at = self.selected;
+        let multi = self.multi;
+        let mut shift = false;
         ui.input_mut(|i| {
-            let mut press = |key| i.consume_key(Modifiers::NONE, key);
+            let mut press = |key| {
+                if i.consume_key(Modifiers::NONE, key) {
+                    true
+                } else if multi && i.consume_key(Modifiers::SHIFT, key) {
+                    shift = true;
+                    true
+                } else {
+                    false
+                }
+            };
             if press(Key::ArrowDown) {
                 Some(at.map_or(0, |r| r + 1))
             } else if press(Key::ArrowUp) {
@@ -151,7 +211,7 @@ impl ListState {
                 None
             }
         })
-        .map(|row| row.min(last))
+        .map(|row| (row.min(last), shift))
     }
 }
 

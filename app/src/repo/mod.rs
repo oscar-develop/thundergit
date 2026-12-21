@@ -87,6 +87,17 @@ pub enum Action {
         op: Op,
         typed: Option<String>,
     },
+    /// Like `Ask`, with a box that runs `forced` instead; `typed` must be typed when it is ticked.
+    AskForce {
+        title: String,
+        body: String,
+        button: String,
+        op: Op,
+        label: String,
+        warning: String,
+        forced: Op,
+        typed: Option<String>,
+    },
     Dialog(dialogs::Dialog),
     View(View),
     Blame(String),
@@ -200,7 +211,8 @@ pub struct RepoTab {
     pub running: Option<Running>,
     queued: HashSet<RequestId>,
     pub dialog: Option<dialogs::Dialog>,
-    confirm: Option<(Confirm, Op)>,
+    /// A confirmation, with what it runs, and what it runs when forced.
+    confirm: Option<(Confirm, Op, Option<Op>)>,
     pub failure: Option<OpFailure>,
     pub out: Vec<Out>,
     /// F5 was pressed: the next references read are confirmed with a toast.
@@ -488,6 +500,7 @@ impl RepoTab {
 
     fn op_done(&mut self, id: RequestId, result: Result<String, OpFailure>) {
         self.queued.remove(&id);
+        self.files.op_finished(id, &self.session.link);
         let name = self
             .running
             .take()
@@ -938,7 +951,19 @@ impl RepoTab {
                         },
                         None => running.name.to_owned(),
                     };
-                    ui.label(RichText::new(text).small().color(p.muted));
+                    // Only the room left by the buttons, cut with an ellipsis: a long message
+                    // must never be drawn over them.
+                    let room = (ui.available_width() - 30.0).clamp(0.0, 320.0);
+                    if room > 40.0 {
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(
+                                egui::Label::new(RichText::new(&text).small().color(p.muted))
+                                    .truncate(),
+                            )
+                            .on_hover_text(&text);
+                        });
+                    }
                     ui.spinner();
                 } else if !self.queued.is_empty() {
                     ui.spinner();
@@ -1067,11 +1092,15 @@ impl RepoTab {
                 self.dialog = None;
             }
         }
-        if let Some((confirm, _)) = &mut self.confirm
+        if let Some((confirm, _, _)) = &mut self.confirm
             && let Some(accepted) = confirm.show(ctx)
-            && let Some((_, op)) = self.confirm.take()
+            && let Some((confirm, op, forced)) = self.confirm.take()
             && accepted
         {
+            let op = match forced {
+                Some(forced) if confirm.forced => forced,
+                _ => op,
+            };
             acts.push(Action::Run(op));
         }
         if let Some((name, result)) = &self.action_output {
@@ -1174,7 +1203,11 @@ impl RepoTab {
                 let push_after = matches!(op, Op::Commit { .. })
                     && cx.settings.push_after_commit
                     && !self.refs.remotes.is_empty();
+                let predicted = op.index_only().then(|| op.clone());
                 let id = self.run(op);
+                if let Some(op) = predicted {
+                    self.files.expect(id, &op, &self.session.link);
+                }
                 if push_after {
                     self.after.insert(id, After::PushCurrent);
                 }
@@ -1190,7 +1223,20 @@ impl RepoTab {
                 if let Some(typed) = typed {
                     confirm = confirm.type_to_confirm(typed);
                 }
-                self.confirm = Some((confirm, op));
+                self.confirm = Some((confirm, op, None));
+            }
+            Action::AskForce {
+                title,
+                body,
+                button,
+                op,
+                label,
+                warning,
+                forced,
+                typed,
+            } => {
+                let confirm = Confirm::new(title, body, button).with_force(label, warning, typed);
+                self.confirm = Some((confirm, op, Some(forced)));
             }
             Action::Dialog(dialog) => {
                 if let dialogs::Dialog::Settings(_) = &dialog {

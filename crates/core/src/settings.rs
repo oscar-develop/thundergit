@@ -47,6 +47,8 @@ pub struct Settings {
     pub file_tree: bool,
     /// Push right after a commit.
     pub push_after_commit: bool,
+    /// Height of the staged files list, where the user left the bar; 0, the default.
+    pub staged_height: f32,
 
     /// Which terminal the Terminal button opens.
     pub terminal_kind: TerminalKind,
@@ -117,9 +119,20 @@ pub struct Account {
     /// The name to show; may be empty.
     pub name: String,
     pub protocol: Protocol,
+    /// The server is reached over plain HTTP (a company server without TLS).
+    pub http: bool,
 }
 
 impl Account {
+    /// The host with `http://` in front when it has no TLS, as the API functions take it.
+    pub fn address(&self) -> String {
+        if self.http {
+            format!("http://{}", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
+
     /// The key of its token in the system keyring.
     pub fn secret_key(&self) -> String {
         format!(
@@ -168,6 +181,7 @@ impl Default for Settings {
             side_by_side: false,
             file_tree: false,
             push_after_commit: false,
+            staged_height: 0.0,
             terminal_kind: TerminalKind::Auto,
             accounts: Vec::new(),
             custom_actions: Vec::new(),

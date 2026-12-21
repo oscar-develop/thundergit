@@ -316,6 +316,7 @@ impl RemoteRepos {
                 if ui
                     .add_enabled(valid && !busy, primary_button(ui, tr(i18n::CREATE)))
                     .clicked()
+                    || (valid && !busy && theme::enter_submits(ui))
                 {
                     go = true;
                 }

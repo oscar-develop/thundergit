@@ -45,13 +45,24 @@ impl RemoteRepo {
     }
 }
 
-/// The API's root for a provider and host.
+/// The API's root for a provider and host. A host written with `http://` (a server of one's own
+/// without TLS) is reached over HTTP; anything else over HTTPS.
 pub fn api_base(provider: Provider, host: &str) -> String {
+    let scheme = scheme(host);
     let host = clean_host(host);
     match provider {
         Provider::GitHub if host == "github.com" => "https://api.github.com".into(),
-        Provider::GitHub => format!("https://{host}/api/v3"),
-        Provider::GitLab => format!("https://{host}/api/v4"),
+        Provider::GitHub => format!("{scheme}://{host}/api/v3"),
+        Provider::GitLab => format!("{scheme}://{host}/api/v4"),
+    }
+}
+
+/// `http` when the host was written with `http://`, `https` otherwise.
+pub fn scheme(host: &str) -> &'static str {
+    if host.trim().to_lowercase().starts_with("http://") {
+        "http"
+    } else {
+        "https"
     }
 }
 
@@ -66,23 +77,25 @@ pub fn clean_host(host: &str) -> String {
 
 /// The page where a token with the scopes ThunderGit needs is created.
 pub fn token_page(provider: Provider, host: &str) -> String {
+    let scheme = scheme(host);
     let host = clean_host(host);
     match provider {
         Provider::GitHub => format!(
-            "https://{host}/settings/tokens/new?scopes=repo,read:user,admin:public_key&description=ThunderGit"
+            "{scheme}://{host}/settings/tokens/new?scopes=repo,read:user,admin:public_key&description=ThunderGit"
         ),
         Provider::GitLab => format!(
-            "https://{host}/-/user_settings/personal_access_tokens?name=ThunderGit&scopes=api,read_user,write_repository"
+            "{scheme}://{host}/-/user_settings/personal_access_tokens?name=ThunderGit&scopes=api,read_user,write_repository"
         ),
     }
 }
 
 /// The page where an SSH key is added by hand.
 pub fn ssh_keys_page(provider: Provider, host: &str) -> String {
+    let scheme = scheme(host);
     let host = clean_host(host);
     match provider {
-        Provider::GitHub => format!("https://{host}/settings/ssh/new"),
-        Provider::GitLab => format!("https://{host}/-/user_settings/ssh_keys"),
+        Provider::GitHub => format!("{scheme}://{host}/settings/ssh/new"),
+        Provider::GitLab => format!("{scheme}://{host}/-/user_settings/ssh_keys"),
     }
 }
 
@@ -110,9 +123,22 @@ fn request(
     })
 }
 
+/// An error with what caused it (`error sending request` alone says nothing: the cause is the
+/// refused connection, the certificate, the name that does not resolve…).
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 /// Sends a request and reads its JSON, turning an error status into the service's message.
 async fn send(builder: reqwest::RequestBuilder) -> Result<Value, String> {
-    let response = builder.send().await.map_err(|e| e.to_string())?;
+    let response = builder.send().await.map_err(|e| with_causes(&e))?;
     let status = response.status();
     let text = response.text().await.map_err(|e| e.to_string())?;
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -184,7 +210,7 @@ fn parse_repo(provider: Provider, value: &Value) -> RemoteRepo {
 
 /// The repositories the account can reach, most recently changed first.
 pub async fn repositories(account: &Account, token: &Secret) -> Result<Vec<RemoteRepo>, String> {
-    let base = api_base(account.provider, &account.host);
+    let base = api_base(account.provider, &account.address());
     let mut out = Vec::new();
     for page in 1..=MAX_PAGES {
         let url = match account.provider {
@@ -218,7 +244,7 @@ pub async fn create_repository(
     description: &str,
     private: bool,
 ) -> Result<RemoteRepo, String> {
-    let base = api_base(account.provider, &account.host);
+    let base = api_base(account.provider, &account.address());
     let (url, body) = match account.provider {
         Provider::GitHub => (
             format!("{base}/user/repos"),
@@ -250,7 +276,10 @@ pub async fn add_ssh_key(
     title: &str,
     key: &str,
 ) -> Result<(), String> {
-    let url = format!("{}/user/keys", api_base(account.provider, &account.host));
+    let url = format!(
+        "{}/user/keys",
+        api_base(account.provider, &account.address())
+    );
     send(
         request(account.provider, reqwest::Method::POST, &url, token)
             .map_err(|e| e.to_string())?
@@ -299,6 +328,8 @@ pub struct WebRepo {
     pub host: String,
     /// `owner/name` (or with groups), without `.git`.
     pub path: String,
+    /// Served over plain HTTP (a company server without TLS), so its pages are too.
+    pub http: bool,
 }
 
 impl WebRepo {
@@ -341,11 +372,13 @@ impl WebRepo {
         Some(Self {
             host: host.to_lowercase(),
             path,
+            http: url.starts_with("http://"),
         })
     }
 
     pub fn page(&self) -> String {
-        format!("https://{}/{}", self.host, self.path)
+        let scheme = if self.http { "http" } else { "https" };
+        format!("{scheme}://{}/{}", self.host, self.path)
     }
 
     /// The page that opens a pull request (merge request on GitLab) from `branch`.
@@ -494,6 +527,15 @@ mod tests {
         assert_eq!(
             api_base(Provider::GitLab, "gitlab.com"),
             "https://gitlab.com/api/v4"
+        );
+        // A company server without TLS keeps HTTP.
+        assert_eq!(
+            api_base(Provider::GitLab, "http://gitlab.corp.example/"),
+            "http://gitlab.corp.example/api/v4"
+        );
+        assert_eq!(
+            WebRepo::from_remote("http://gitlab.corp.example/team/app.git").map(|w| w.page()),
+            Some("http://gitlab.corp.example/team/app".to_owned())
         );
     }
 

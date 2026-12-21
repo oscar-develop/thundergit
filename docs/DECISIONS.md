@@ -136,3 +136,26 @@ when there are several, a new local branch for a remote one, and a detached HEAD
 **Short confirmations go in the top right and close by themselves**: F5 ("repository refreshed") and every operation
 that finishes well. They take no clicks, so they never cover a button. Errors keep their own notices, which stay until
 they're closed.
+
+## Staging
+
+**Staging moves the files at once, before git answers.** The list applies what `git add` or `git restore --staged`
+will most likely leave, and the status that comes after the operation confirms or corrects it. The predictions of
+operations still on their way are applied on top of every status, so a status read in the middle never moves a file
+back.
+
+**After staging only the status is read again.** An operation that only moves changes between the working tree and
+the index (stage, unstage, discard, a patch of lines) can't change the refs, stashes or submodules, so the four or five
+git calls of a full refresh are skipped. The changes our own operations make inside `.git` are not refreshed again by
+the folder watcher: the write queue has already done it.
+
+**Warnings and hints are not progress.** `LF will be replaced by CRLF` and the like stay in the operation's output but
+are not shown next to the spinner; the text there is cut with an ellipsis so it never covers the toolbar.
+
+**Several files are chosen as in a file manager**: Ctrl+click one by one, Shift+click (or Shift+arrows) a range,
+Ctrl+A all. Space, the box of a chosen file and the menu act on all of them.
+
+## Forced operations
+
+**Forcing is a box in the confirmation, not another menu entry.** Deleting a branch offers "Delete even if not merged
+(-D)"; ticking it asks for the branch's name to be typed, as every forced operation does.

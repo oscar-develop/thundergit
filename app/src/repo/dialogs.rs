@@ -5,7 +5,7 @@
 //! reset) go through a confirmation where something has to be typed.
 
 use eframe::egui::{
-    self, Align, Context, Key, Layout, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    self, Align, Context, Layout, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
 use thundergit_core::link::UiLink;
 use thundergit_core::settings::Settings;
@@ -483,7 +483,9 @@ fn form(
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let button = ui.add_enabled(ready, theme::primary_button(ui, accept));
-                let enter = ready && ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command);
+                // Enter accepts when it ends a one-line field (which then lets the focus go) or
+                // nothing has the focus; in a multi-line field it is a new line, so Ctrl+Enter.
+                let enter = ready && theme::enter_submits(ui);
                 if button.clicked() || enter {
                     outcome = Outcome::Accept;
                 }

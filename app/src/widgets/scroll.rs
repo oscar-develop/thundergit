@@ -57,6 +57,15 @@ impl VirtualScroll {
     }
 
     /// Scrolls just enough for the row to be fully visible.
+    /// Like `reveal`, but a row out of sight is brought to the middle, with what surrounds it.
+    pub fn center(&mut self, row: usize) {
+        let row = row as f64;
+        let page = self.page() as f64;
+        if row < self.top || row + 1.0 > self.top + page {
+            self.top = (row - (page / 2.0).floor()).max(0.0);
+        }
+    }
+
     pub fn reveal(&mut self, row: usize) {
         let row = row as f64;
         let page = self.page() as f64;

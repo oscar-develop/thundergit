@@ -114,7 +114,7 @@ impl History {
         self.filtered = None;
         if let Some(row) = self.rows.iter().position(|r| r.id == id) {
             self.list.selected = Some(row);
-            self.list.scroll.reveal(row);
+            self.list.scroll.center(row);
             self.panel.show_commit(link, id);
         } else {
             self.pending = Some(id);
@@ -177,7 +177,7 @@ impl History {
                 {
                     self.pending = None;
                     self.list.selected = Some(row);
-                    self.list.scroll.reveal(row);
+                    self.list.scroll.center(row);
                     if self.panel.commit != Some(pending) {
                         self.panel.show_commit(link, pending);
                     }
