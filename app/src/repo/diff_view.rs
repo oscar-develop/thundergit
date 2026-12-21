@@ -806,10 +806,28 @@ impl DiffView {
                     .and_then(|row| self.line_of(row, side_at(pos.x)))
             });
         }
+        // A click elsewhere (not in a menu) or Esc forgets the text chosen; a click inside
+        // forgets it too, and leaves the keyboard here for Ctrl+C.
+        let pressed_outside = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !viewport.rect.contains(pos))
+        });
+        if (pressed_outside && !egui::Popup::is_any_open(ui.ctx()))
+            || (response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.text_sel = None;
+        }
+        if response.clicked() {
+            self.text_sel = None;
+            response.request_focus();
+        }
+        // Ctrl+C copies the text chosen by dragging or, without one, the lines picked.
         let copy_keys = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         if copy_keys
             && (response.has_focus() || response.hovered())
-            && let Some(text) = self.chosen_text(diff)
+            && let Some(text) = self.chosen_text(diff).or_else(|| self.picked_text(diff))
         {
             ui.ctx().copy_text(text);
         }

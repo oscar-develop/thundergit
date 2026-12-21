@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Align, Align2, Key, Layout, Modifiers, Panel, Pos2, Rect, RichText, Stroke, TextEdit, Ui,
-    pos2, vec2,
+    self, Align, Align2, CursorIcon, Key, Layout, Modifiers, Panel, Pos2, Rect, RichText, Sense,
+    Stroke, TextEdit, Ui, UiBuilder, pos2, vec2,
 };
 use thundergit_core::link::{RequestId, UiLink};
 use thundergit_git::diff::{DiffOptions, DiffTarget};
@@ -320,28 +320,58 @@ impl FileStatus {
                         }
                     });
                 });
-                let height = ui.available_height();
+                // Staged above, unstaged below, and a bar between them that stays where the user
+                // leaves it, whatever either list holds: both get exact heights, so neither can
+                // push the bar (a panel grows with what is drawn in it).
+                const BAR: f32 = 7.0;
+                const MIN: f32 = 70.0;
+                let full = ui.available_rect_before_wrap();
                 let saved = cx.settings.staged_height;
-                let shown = Panel::top("staged-files")
-                    .resizable(true)
-                    .default_size(if saved > 0.0 { saved } else { height * 0.42 })
-                    .size_range(70.0..=(height - 70.0).max(70.0))
-                    .frame(egui::Frame::new())
-                    .show(ui, |ui| {
+                let wanted = if saved > 0.0 {
+                    saved
+                } else {
+                    full.height() * 0.42
+                };
+                let top_h = wanted.clamp(MIN, (full.height() - BAR - MIN).max(MIN));
+                let top = Rect::from_min_size(full.min, vec2(full.width(), top_h));
+                let bar =
+                    Rect::from_min_size(pos2(full.left(), top.bottom()), vec2(full.width(), BAR));
+                let bottom = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+                ui.scope_builder(
+                    UiBuilder::new().id_salt("staged-files").max_rect(top),
+                    |ui| {
+                        ui.set_clip_rect(top.intersect(ui.clip_rect()));
                         self.list(ui, Side::Staged, data, link, options, acts);
-                        // The panel keeps its height even when the list is empty: otherwise it
-                        // shrinks to its content and the bar can't be moved.
-                        ui.allocate_space(ui.available_size());
-                    });
-                // Where the user leaves the bar is kept for the next time.
-                let now = shown.response.rect.height().round();
-                if (now - saved).abs() >= 1.0 && shown.response.ctx.input(|i| i.pointer.any_down())
-                {
-                    cx.settings.staged_height = now;
+                    },
+                );
+                let handle = ui.interact(bar, ui.scope_id().with("staged-bar"), Sense::drag());
+                let active = handle.hovered() || handle.dragged();
+                if active {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
                 }
-                egui::CentralPanel::no_frame().show(ui, |ui| {
-                    self.list(ui, Side::Unstaged, data, link, options, acts)
-                });
+                ui.painter().hline(
+                    bar.x_range(),
+                    bar.center().y,
+                    Stroke::new(
+                        if active { 2.0 } else { 1.0 },
+                        if active { p.accent } else { p.line },
+                    ),
+                );
+                // Where the user leaves the bar is kept for the next time.
+                if handle.dragged() {
+                    let moved = (top_h + handle.drag_delta().y)
+                        .clamp(MIN, (full.height() - BAR - MIN).max(MIN))
+                        .round();
+                    cx.settings.staged_height = moved;
+                }
+                ui.scope_builder(
+                    UiBuilder::new().id_salt("unstaged-files").max_rect(bottom),
+                    |ui| {
+                        ui.set_clip_rect(bottom.intersect(ui.clip_rect()));
+                        self.list(ui, Side::Unstaged, data, link, options, acts);
+                    },
+                );
+                ui.allocate_rect(full, Sense::hover());
             });
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some((Side::Unstaged, path)) = &self.selected
