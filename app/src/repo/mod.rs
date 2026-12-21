@@ -79,15 +79,15 @@ enum Overlay {
 #[derive(Debug)]
 pub enum Action {
     Run(Op),
-    /// Runs `op` once the user confirms. With `typed`, that text must be typed first.
+    /// Runs `op` once the user confirms. With `twice`, the button has to be clicked a second time.
     Ask {
         title: String,
         body: String,
         button: String,
         op: Op,
-        typed: Option<String>,
+        twice: bool,
     },
-    /// Like `Ask`, with a box that runs `forced` instead; `typed` must be typed when it is ticked.
+    /// Like `Ask`, with a box that runs `forced` instead, which asks for a second click.
     AskForce {
         title: String,
         body: String,
@@ -96,7 +96,6 @@ pub enum Action {
         label: String,
         warning: String,
         forced: Op,
-        typed: Option<String>,
     },
     Dialog(dialogs::Dialog),
     View(View),
@@ -1004,7 +1003,7 @@ impl RepoTab {
                                 body: tr(i18n::REMOVE_LOCK_BODY).to_owned(),
                                 button: tr(i18n::REMOVE_LOCK).to_owned(),
                                 op: Op::RemoveIndexLock,
-                                typed: None,
+                                twice: false,
                             });
                         }
                     });
@@ -1048,7 +1047,7 @@ impl RepoTab {
                                         body: tr(i18n::ABORT_BODY).to_owned(),
                                         button: tr(i18n::ABORT).to_owned(),
                                         op: Op::Abort,
-                                        typed: None,
+                                        twice: false,
                                     });
                                 }
                                 if !matches!(state, InProgress::Merge)
@@ -1185,7 +1184,7 @@ impl RepoTab {
                     body: tr(i18n::REMOVE_LOCK_BODY).to_owned(),
                     button: tr(i18n::REMOVE_LOCK).to_owned(),
                     op: Op::RemoveIndexLock,
-                    typed: None,
+                    twice: false,
                 });
             } else if close || modal.should_close() {
                 self.failure = None;
@@ -1217,11 +1216,11 @@ impl RepoTab {
                 body,
                 button,
                 op,
-                typed,
+                twice,
             } => {
                 let mut confirm = Confirm::new(title, body, button);
-                if let Some(typed) = typed {
-                    confirm = confirm.type_to_confirm(typed);
+                if twice {
+                    confirm = confirm.twice();
                 }
                 self.confirm = Some((confirm, op, None));
             }
@@ -1233,9 +1232,8 @@ impl RepoTab {
                 label,
                 warning,
                 forced,
-                typed,
             } => {
-                let confirm = Confirm::new(title, body, button).with_force(label, warning, typed);
+                let confirm = Confirm::new(title, body, button).with_force(label, warning);
                 self.confirm = Some((confirm, op, Some(forced)));
             }
             Action::Dialog(dialog) => {

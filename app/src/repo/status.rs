@@ -833,7 +833,7 @@ fn files_menu(ui: &mut Ui, side: Side, entries: &[StatusEntry], acts: &mut Vec<A
                         tracked: tracked.iter().map(|e| e.path.clone()).collect(),
                         untracked: untracked.iter().map(|e| e.path.clone()).collect(),
                     },
-                    typed: None,
+                    twice: false,
                 });
                 ui.close();
             }
@@ -1047,7 +1047,7 @@ fn file_menu(ui: &mut Ui, side: Side, e: &StatusEntry, data: &Data<'_>, acts: &m
                         body: format!("{body}\n\n{path}"),
                         button: tr(i18n::DISCARD).to_owned(),
                         op: Op::Discard { tracked, untracked },
-                        typed: None,
+                        twice: false,
                     },
                 );
             }
@@ -1087,7 +1087,7 @@ fn file_menu(ui: &mut Ui, side: Side, e: &StatusEntry, data: &Data<'_>, acts: &m
                         body: format!("{}\n\n{path}", tr(i18n::STOP_TRACKING_BODY)),
                         button: tr(i18n::STOP_TRACKING).to_owned(),
                         op: Op::StopTracking(vec![path.clone()]),
-                        typed: None,
+                        twice: false,
                     },
                 );
             }

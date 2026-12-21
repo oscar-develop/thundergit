@@ -2,7 +2,7 @@
 //! a tag, a reset, the interactive rebase and the repository settings.
 //!
 //! Each one validates what it can before running, and the dangerous ones (force push, hard
-//! reset) go through a confirmation where something has to be typed.
+//! reset) go through a confirmation that asks for a second click.
 
 use eframe::egui::{
     self, Align, Context, Layout, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
@@ -677,11 +677,7 @@ pub fn show(
                         body: format!("{}\n\n{remote}: {names}", tr(i18n::FORCE_BODY)),
                         button: tr(i18n::FORCE_PUSH).to_owned(),
                         op,
-                        typed: Some(
-                            selected
-                                .first()
-                                .map_or_else(|| remote.clone(), |r| r.local.clone()),
-                        ),
+                        twice: true,
                     });
                 } else {
                     acts.push(Action::Run(op));
@@ -1197,7 +1193,7 @@ pub fn show(
                         ),
                         button: tr(i18n::RESET_HARD).to_owned(),
                         op,
-                        typed: Some(short(target).to_owned()),
+                        twice: true,
                     });
                 } else {
                     acts.push(Action::Run(op));
@@ -1618,7 +1614,7 @@ fn repo_settings(
                                             ),
                                             button: tr(i18n::REMOVE_REMOTE).to_owned(),
                                             op: Op::RemoveRemote(row.original.clone()),
-                                            typed: None,
+                                            twice: false,
                                         });
                                         close = true;
                                     }

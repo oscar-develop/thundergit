@@ -170,7 +170,7 @@ impl Accounts {
             self.checked = Some((account.secret_key(), Ok(String::new())));
             self.checking = Some(hosting::spawn(&sv.cx.runtime, &sv.cx.waker, async move {
                 let token = hosting::token(&secrets, &account).await?;
-                let user = hosting::verify(account.provider, &account.host, &token).await?;
+                let user = hosting::verify(account.provider, &account.address(), &token).await?;
                 Ok(format!("{} {}", tr(i18n::ACCOUNT_OK), user.login))
             }));
         }

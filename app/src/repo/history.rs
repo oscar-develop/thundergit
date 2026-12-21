@@ -544,7 +544,7 @@ impl History {
                         body: format!("{} {current} → {}", tr(i18n::REBASE_BODY), short(&hash)),
                         button: tr(i18n::REBASE).to_owned(),
                         op: thundergit_git::ops::Op::Rebase { onto: hash.clone() },
-                        typed: None,
+                        twice: false,
                     },
                 );
             }
@@ -573,7 +573,7 @@ impl History {
                         commits: vec![id],
                         no_commit: false,
                     },
-                    typed: None,
+                    twice: false,
                 },
             );
         }
@@ -593,7 +593,7 @@ impl History {
                         commits: vec![id],
                         no_commit: false,
                     },
-                    typed: None,
+                    twice: false,
                 },
             );
         }
@@ -716,7 +716,7 @@ fn checkout_detached(id: Oid) -> Action {
         body: format!("{}\n\n{}", tr(i18n::DETACHED_BODY), short(&hash)),
         button: tr(i18n::CHECKOUT).to_owned(),
         op: thundergit_git::ops::Op::CheckoutDetached(hash),
-        typed: None,
+        twice: false,
     }
 }
 

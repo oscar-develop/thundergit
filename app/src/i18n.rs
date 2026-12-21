@@ -116,6 +116,7 @@ texts! {
     CHERRY_PICK_IN_PROGRESS = "Cherry-pick en curso", "Cherry-pick en curs", "Cherry-pick in progress";
     CHOOSE_EVERY_REGION = "Elige una versión para cada región en conflicto", "Tria una versió per a cada regió en conflicte", "Choose a version for every region in conflict";
     CLEAR_SELECTION = "Quitar la selección", "Treu la selecció", "Clear selection";
+    CLICK_AGAIN = "Pulsa otra vez para confirmar", "Prem un altre cop per confirmar", "Click again to confirm";
     CLICK_TO_SELECT_LINES = "Clic para elegir líneas; Mayús+clic para un rango", "Clic per triar línies; Maj+clic per a un interval", "Click to pick lines; Shift+click for a range";
     CLONE = "Clonar", "Clona", "Clone";
     CLONE_FAILED = "No se ha podido clonar", "No s'ha pogut clonar", "The clone failed";
@@ -473,7 +474,6 @@ texts! {
     TOOL_HINT = "vacío = la que tenga configurada git", "buit = la que tingui configurada git", "empty = the one git has configured";
     TOPO_ORDER = "Topológico", "Topològic", "Topological";
     TREE_VIEW = "Árbol", "Arbre", "Tree";
-    TYPE_TO_CONFIRM = "Escribe para confirmar:", "Escriu per confirmar:", "Type to confirm:";
     UNIFIED = "Unificado", "Unificat", "Unified";
     UNSTAGE = "Quitar del commit", "Treu del commit", "Unstage";
     UNSTAGED_FILES = "Sin preparar", "Sense preparar", "Unstaged files";

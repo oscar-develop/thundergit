@@ -366,7 +366,7 @@ impl Sidebar {
                                     ),
                                     button: tr(i18n::DROP_STASH).to_owned(),
                                     op: Op::StashDrop(index),
-                                    typed: None,
+                                    twice: false,
                                 });
                                 ui.close();
                             }
@@ -435,7 +435,7 @@ impl Sidebar {
                                         ),
                                         button: tr(i18n::REMOVE).to_owned(),
                                         op: Op::SubmoduleRemove(sub.path.clone()),
-                                        typed: None,
+                                        twice: false,
                                     });
                                     ui.close();
                                 }
@@ -575,7 +575,7 @@ fn branch_menu(ui: &mut Ui, b: &Branch, data: &Data<'_>, acts: &mut Vec<Action>)
                     body: format!("{} {current} → {name}", tr(i18n::REBASE_BODY)),
                     button: tr(i18n::REBASE).to_owned(),
                     op: Op::Rebase { onto: name.clone() },
-                    typed: None,
+                    twice: false,
                 },
             );
         }
@@ -630,7 +630,6 @@ fn branch_menu(ui: &mut Ui, b: &Branch, data: &Data<'_>, acts: &mut Vec<Action>)
                     name: name.clone(),
                     force: true,
                 },
-                typed: Some(name.clone()),
             },
         );
     }
@@ -660,7 +659,7 @@ fn tag_menu(
                 body: format!("{}\n\n{name}", tr(i18n::DETACHED_BODY)),
                 button: tr(i18n::CHECKOUT).to_owned(),
                 op: Op::CheckoutDetached(name.to_owned()),
-                typed: None,
+                twice: false,
             },
         );
     }
@@ -693,7 +692,7 @@ fn tag_menu(
                     name: name.to_owned(),
                     remote: None,
                 },
-                typed: None,
+                twice: false,
             },
         );
     }
@@ -717,7 +716,7 @@ fn tag_menu(
                         name: name.to_owned(),
                         remote: Some(remote.name.clone()),
                     },
-                    typed: Some(name.to_owned()),
+                    twice: true,
                 },
             );
         }
@@ -783,7 +782,7 @@ fn remote_menu(ui: &mut Ui, name: &str, url: &str, acts: &mut Vec<Action>) {
                 body: format!("{}\n\n{name}", tr(i18n::REMOVE_REMOTE_BODY)),
                 button: tr(i18n::REMOVE_REMOTE).to_owned(),
                 op: Op::RemoveRemote(name.to_owned()),
-                typed: None,
+                twice: false,
             },
         );
     }
@@ -825,7 +824,7 @@ fn remote_branch_menu(ui: &mut Ui, b: &RemoteBranch, data: &Data<'_>, acts: &mut
                     body: format!("{} {current} → {full}", tr(i18n::REBASE_BODY)),
                     button: tr(i18n::REBASE).to_owned(),
                     op: Op::Rebase { onto: full.clone() },
-                    typed: None,
+                    twice: false,
                 },
             );
         }
@@ -860,7 +859,7 @@ fn remote_branch_menu(ui: &mut Ui, b: &RemoteBranch, data: &Data<'_>, acts: &mut
                     remote: b.remote.clone(),
                     name: b.name.clone(),
                 },
-                typed: Some(b.name.clone()),
+                twice: true,
             },
         );
     }

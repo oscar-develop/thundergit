@@ -66,7 +66,8 @@ fails because of the index.
 context needs it; with context it is not passed.
 
 **Dangerous operations go through confirmations.** Force push is always `--force-with-lease`, and both it and a hard
-reset ask for a typed confirmation. Deleting branches, tags or remotes, dropping stashes and discarding changes ask
+reset ask for a second click on the button (it turns into "Click again to confirm"); typing a name was
+slower and no safer. Deleting branches, tags or remotes, dropping stashes and discarding changes ask
 first. Hooks always run: there is no option to skip them, and when one fails its whole output is shown.
 
 **A stale `index.lock` is reported, never removed silently.** A banner explains it, and removing it is a button with a
@@ -158,4 +159,4 @@ Ctrl+A all. Space, the box of a chosen file and the menu act on all of them.
 ## Forced operations
 
 **Forcing is a box in the confirmation, not another menu entry.** Deleting a branch offers "Delete even if not merged
-(-D)"; ticking it asks for the branch's name to be typed, as every forced operation does.
+(-D)"; ticking it makes the button ask for a second click, as every forced operation does.

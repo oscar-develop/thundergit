@@ -430,7 +430,7 @@ impl DiffView {
                             cached: false,
                             reverse: true,
                         },
-                        typed: None,
+                        twice: false,
                     });
                 }
                 if ui
@@ -655,7 +655,7 @@ impl DiffView {
                             cached: false,
                             reverse: true,
                         },
-                        typed: None,
+                        twice: false,
                     });
                 } else {
                     acts.push(Action::Run(Op::ApplyPatch {
