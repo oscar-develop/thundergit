@@ -117,7 +117,7 @@ texts! {
     CHOOSE_EVERY_REGION = "Elige una versión para cada región en conflicto", "Tria una versió per a cada regió en conflicte", "Choose a version for every region in conflict";
     CLEAR_SELECTION = "Quitar la selección", "Treu la selecció", "Clear selection";
     CLICK_AGAIN = "Pulsa otra vez para confirmar", "Prem un altre cop per confirmar", "Click again to confirm";
-    CLICK_TO_SELECT_LINES = "Clic para elegir líneas; Mayús+clic para un rango", "Clic per triar línies; Maj+clic per a un interval", "Click to pick lines; Shift+click for a range";
+    CLICK_TO_SELECT_LINES = "Clic para elegir líneas; Mayús+clic para un rango; arrastra para seleccionar texto", "Clic per triar línies; Maj+clic per a un interval; arrossega per seleccionar text", "Click to pick lines; Shift+click for a range; drag to select text";
     CLONE = "Clonar", "Clona", "Clone";
     CLONE_FAILED = "No se ha podido clonar", "No s'ha pogut clonar", "The clone failed";
     CLONE_FOLDER = "Carpeta para clonar", "Carpeta per clonar", "Folder for clones";
@@ -142,6 +142,9 @@ texts! {
     CONFLICTED_FILES = "Hay archivos en conflicto", "Hi ha fitxers en conflicte", "There are files in conflict";
     CONTEXT_LINES = "Líneas de contexto", "Línies de context", "Context lines";
     CONTINUE = "Continuar", "Continua", "Continue";
+    COPY = "Copiar", "Copia", "Copy";
+    COPY_LINE = "Copiar la línea", "Copia la línia", "Copy line";
+    COPY_LINES = "Copiar las líneas elegidas", "Copia les línies triades", "Copy the chosen lines";
     COPY_ERROR = "Copiar el error", "Copia l'error", "Copy error";
     COPY_FULL_PATH = "Copiar la ruta completa", "Copia el camí complet", "Copy full path";
     COPY_HASH = "Copiar el hash", "Copia el hash", "Copy hash";
@@ -308,6 +311,7 @@ texts! {
     OPEN = "Abrir", "Obre", "Open";
     OPEN_CONFLICT_EDITOR = "Abrir el editor de conflictos", "Obre l'editor de conflictes", "Open the conflict editor";
     OPEN_FILE = "Abrir el archivo", "Obre el fitxer", "Open file";
+    OPEN_WITH = "Abrir con…", "Obre amb…", "Open with…";
     OPEN_GITHUB = "ThunderGit en GitHub", "ThunderGit a GitHub", "ThunderGit on GitHub";
     OPEN_SUBMODULE = "Abrir el submódulo", "Obre el submòdul", "Open submodule";
     OPERATION_RUNNING = "Operación en marcha", "Operació en marxa", "Operation running";
@@ -421,6 +425,8 @@ texts! {
     SHORTCUT_STAGE = "Preparar o quitar los archivos elegidos", "Prepara o treu els fitxers triats", "Stage or unstage the chosen files";
     SHORTCUT_MULTI = "Elegir varios archivos (sueltos o un rango)", "Tria diversos fitxers (solts o un interval)", "Choose several files (one by one or a range)";
     SHORTCUT_SELECT_ALL = "Elegir todos los archivos de la lista", "Tria tots els fitxers de la llista", "Choose all the files of the list";
+    SHORTCUT_OPEN_FILE = "Abrir el archivo (clic derecho: Abrir con…)", "Obre el fitxer (clic dret: Obre amb…)", "Open the file (right-click: Open with…)";
+    SHORTCUT_COPY_TEXT = "Copiar el texto elegido arrastrando en el diff", "Copia el text triat arrossegant al diff", "Copy the text chosen by dragging in the diff";
     SHORTCUT_STASH = "Stash", "Stash", "Stash";
     SHORTCUT_TABS = "Pestaña siguiente o anterior", "Pestanya següent o anterior", "Next or previous tab";
     SHORTCUT_VIEWS = "Estado, historia o búsqueda", "Estat, història o cerca", "Status, history or search";

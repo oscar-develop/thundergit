@@ -107,6 +107,8 @@ pub enum Action {
     /// Shows a commit or a stash in the search view's panel, without touching the history.
     Inspect(Oid),
     OpenFile(String),
+    /// Asks Windows which program opens the file.
+    OpenWith(String),
     Reveal(String),
     Copy(String),
     OpenSubmodule(String),
@@ -1276,6 +1278,12 @@ impl RepoTab {
                 if let Err(e) =
                     system::open_file(&cx.settings.editor, &self.path.join(&path), &self.path)
                 {
+                    self.out
+                        .push(Out::Error(UiError::new(i18n::EDITOR_FAILED, e.to_string())));
+                }
+            }
+            Action::OpenWith(path) => {
+                if let Err(e) = system::open_with(&self.path.join(&path)) {
                     self.out
                         .push(Out::Error(UiError::new(i18n::EDITOR_FAILED, e.to_string())));
                 }

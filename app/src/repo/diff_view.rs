@@ -46,6 +46,36 @@ enum Row {
     Pair(usize, Option<usize>, Option<usize>),
 }
 
+/// Text chosen by dragging: from `anchor` to `head`, each a row and a character, on one side
+/// (0 is the unified view or the left, 1 the right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextSel {
+    side: usize,
+    anchor: (usize, usize),
+    head: (usize, usize),
+}
+
+impl TextSel {
+    fn ordered(&self) -> ((usize, usize), (usize, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// Characters chosen in `row`, `None` if none.
+    fn cols(&self, row: usize, side: usize) -> Option<Range<usize>> {
+        let ((r0, c0), (r1, c1)) = self.ordered();
+        if side != self.side || row < r0 || row > r1 || self.anchor == self.head {
+            return None;
+        }
+        let start = if row == r0 { c0 } else { 0 };
+        let end = if row == r1 { c1 } else { usize::MAX };
+        Some(start..end)
+    }
+}
+
 /// Colours of each line, computed away from the window.
 type Spans = Vec<Vec<LineSpans>>;
 
@@ -74,6 +104,10 @@ pub struct DiffView {
     anchor: Option<(usize, usize)>,
     scroll: VirtualScroll,
     images: Option<Images>,
+    /// Text chosen by dragging, to copy.
+    text_sel: Option<TextSel>,
+    /// The line under the pointer when the context menu opened.
+    menu_line: Option<(usize, usize)>,
     /// Longest line, for the horizontal scroll.
     widest: usize,
 }
@@ -95,6 +129,8 @@ impl DiffView {
             selection: Selection::new(),
             anchor: None,
             scroll: VirtualScroll::default(),
+            text_sel: None,
+            menu_line: None,
             images: None,
             widest: 0,
         }
@@ -117,6 +153,7 @@ impl DiffView {
         self.selection.clear();
         self.anchor = None;
         self.error = None;
+        self.text_sel = None;
         self.options = options;
         self.req = Some(link.send(RepoCmd::Diff {
             target: target.clone(),
@@ -538,8 +575,19 @@ impl DiffView {
         let viewport = self
             .scroll
             .show(ui, id, rect, ROW, self.rows.len(), content_width);
-        let response = ui.interact(viewport.rect, id.with("lines"), Sense::click());
+        let response = ui.interact(viewport.rect, id.with("lines"), Sense::click_and_drag());
         let painter = ui.painter_at(viewport.rect);
+        // Where the text of each side starts, to turn a pointer into a character.
+        let half = viewport.rect.width() / 2.0;
+        let origin = |side: usize| {
+            if side_by_side {
+                viewport.rect.left() + half * side as f32 + gutter
+            } else {
+                viewport.rect.left() + gutter - viewport.x + 18.0
+            }
+        };
+        let side_at = |x: f32| usize::from(side_by_side && x >= viewport.rect.center().x);
+        let text_sel = self.text_sel;
         let hover_row = response.hover_pos().and_then(|pos| viewport.row_at(pos.y));
         let spans = self.spans.as_ref();
         let mut header_action = None;
@@ -602,6 +650,7 @@ impl DiffView {
                         hover_row == Some(row) && editable && changed(line.kind),
                         p,
                         &font,
+                        text_sel.and_then(|s| s.cols(row, 0)).map(|c| (c, char_w)),
                     );
                 }
                 Row::Pair(h, left, right) => {
@@ -632,6 +681,9 @@ impl DiffView {
                             selected,
                             p,
                             &font,
+                            text_sel
+                                .and_then(|s| s.cols(row, side))
+                                .map(|c| (c, char_w)),
                         );
                     }
                     painter.vline(
@@ -701,9 +753,135 @@ impl DiffView {
                 }
             }
         }
+
+        // Choosing text by dragging, to copy it.
+        let text_of = |row: usize, side: usize| {
+            self.line_of(row, side)
+                .map(|(h, i)| diff.hunks[h].lines[i].text.as_str())
+        };
+        if response.drag_started()
+            && let Some(start) = ui.input(|i| i.pointer.press_origin())
+            && let Some(row) = viewport.row_at(start.y)
+        {
+            let side = side_at(start.x);
+            let col = text_of(row, side).map_or(0, |t| col_at(start.x, origin(side), char_w, t));
+            self.text_sel = Some(TextSel {
+                side,
+                anchor: (row, col),
+                head: (row, col),
+            });
+            response.request_focus();
+        }
+        if response.dragged()
+            && let Some(pos) = response.interact_pointer_pos()
+            && let Some(sel) = self.text_sel
+        {
+            // Past the top or the bottom: the list scrolls and the choice follows.
+            let rect = viewport.rect;
+            if pos.y < rect.top() + ROW {
+                self.scroll.scroll_rows(-0.5);
+                ui.ctx().request_repaint();
+            } else if pos.y > rect.bottom() - ROW {
+                self.scroll.scroll_rows(0.5);
+                ui.ctx().request_repaint();
+            }
+            if let Some(row) = viewport.row_at(pos.y.clamp(rect.top() + 1.0, rect.bottom() - 1.0)) {
+                let col = self.line_of(row, sel.side).map_or(0, |(h, i)| {
+                    col_at(
+                        pos.x,
+                        origin(sel.side),
+                        char_w,
+                        &diff.hunks[h].lines[i].text,
+                    )
+                });
+                if let Some(sel) = &mut self.text_sel {
+                    sel.head = (row, col);
+                }
+            }
+        }
+        if response.secondary_clicked() {
+            self.menu_line = response.interact_pointer_pos().and_then(|pos| {
+                viewport
+                    .row_at(pos.y)
+                    .and_then(|row| self.line_of(row, side_at(pos.x)))
+            });
+        }
+        let copy_keys = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        if copy_keys
+            && (response.has_focus() || response.hovered())
+            && let Some(text) = self.chosen_text(diff)
+        {
+            ui.ctx().copy_text(text);
+        }
+        let chosen = self.chosen_text(diff);
+        let picked = self.picked_text(diff);
+        let menu_line = self.menu_line;
+        response.context_menu(|ui| {
+            if let Some(text) = &chosen
+                && ui.button(tr(i18n::COPY)).clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                ui.close();
+            }
+            if let Some((h, i)) = menu_line
+                && ui.button(tr(i18n::COPY_LINE)).clicked()
+            {
+                ui.ctx().copy_text(diff.hunks[h].lines[i].text.clone());
+                ui.close();
+            }
+            if let Some(text) = &picked
+                && ui.button(tr(i18n::COPY_LINES)).clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                ui.close();
+            }
+        });
+
         if editable && hover_row.is_some() {
             response.on_hover_text_at_pointer(tr(i18n::CLICK_TO_SELECT_LINES));
         }
+    }
+
+    /// The line shown in `row` on `side`.
+    fn line_of(&self, row: usize, side: usize) -> Option<(usize, usize)> {
+        match *self.rows.get(row)? {
+            Row::Line(h, i) => Some((h, i)),
+            Row::Pair(h, left, right) => if side == 0 { left } else { right }.map(|i| (h, i)),
+            Row::Header(_) => None,
+        }
+    }
+
+    /// The text chosen by dragging, one line of the file per line.
+    fn chosen_text(&self, diff: &FileDiff) -> Option<String> {
+        let sel = self.text_sel?;
+        if sel.anchor == sel.head {
+            return None;
+        }
+        let ((r0, _), (r1, _)) = sel.ordered();
+        let mut lines = Vec::new();
+        for row in r0..=r1 {
+            let (Some((h, i)), Some(cols)) = (self.line_of(row, sel.side), sel.cols(row, sel.side))
+            else {
+                continue;
+            };
+            lines.push(slice_chars(&diff.hunks[h].lines[i].text, cols));
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// The lines picked with clicks, in the order of the file.
+    fn picked_text(&self, diff: &FileDiff) -> Option<String> {
+        if self.selection.is_empty() {
+            return None;
+        }
+        let mut picked: Vec<&(usize, usize)> = self.selection.iter().collect();
+        picked.sort_unstable();
+        let lines: Vec<&str> = picked
+            .into_iter()
+            .filter_map(|(h, i)| diff.hunks.get(*h)?.lines.get(*i))
+            .map(|l| l.text.as_str())
+            .collect();
+        Some(lines.join("\n"))
     }
 }
 
@@ -886,9 +1064,23 @@ fn paint_unified(
     hovered: bool,
     p: &Palette,
     font: &FontId,
+    chosen: Option<(Range<usize>, f32)>,
 ) {
     let (fill, mark) = line_colors(line.kind, p);
     painter.rect_filled(rect, 0.0, fill);
+    if let Some((cols, char_w)) = chosen {
+        let x = rect.left() + gutter - x + 18.0;
+        paint_chosen(
+            painter,
+            rect,
+            rect.left() + gutter,
+            x,
+            &line.text,
+            cols,
+            char_w,
+            p,
+        );
+    }
     if selected {
         painter.rect_filled(rect, 0.0, p.selection);
         painter.vline(
@@ -973,11 +1165,16 @@ fn paint_side(
     selected: bool,
     p: &Palette,
     font: &FontId,
+    chosen: Option<(Range<usize>, f32)>,
 ) {
     let (fill, mark) = line_colors(line.kind, p);
     painter.rect_filled(rect, 0.0, fill);
     if selected {
         painter.rect_filled(rect, 0.0, p.selection);
+    }
+    if let Some((cols, char_w)) = chosen {
+        let x = rect.left() + gutter;
+        paint_chosen(painter, rect, x, x, &line.text, cols, char_w, p);
     }
     let number = if left { line.old } else { line.new };
     painter.text(
@@ -996,6 +1193,56 @@ fn paint_side(
         galley,
         p.ink,
     );
+}
+
+/// The background of the characters `cols` of `text`, which starts at `x`; nothing is painted left of
+/// `clip_left` (the line numbers). A choice that goes on to the next line also covers the end of
+/// this one.
+#[allow(clippy::too_many_arguments)]
+fn paint_chosen(
+    painter: &Painter,
+    rect: Rect,
+    clip_left: f32,
+    x: f32,
+    text: &str,
+    cols: Range<usize>,
+    char_w: f32,
+    p: &Palette,
+) {
+    let len = text.chars().count();
+    let start = cols.start.min(len);
+    let end = if cols.end == usize::MAX {
+        len + 1
+    } else {
+        cols.end.min(len)
+    };
+    if end <= start {
+        return;
+    }
+    let chosen = Rect::from_min_max(
+        pos2(x + start as f32 * char_w, rect.top() + 1.0),
+        pos2(x + end as f32 * char_w, rect.bottom() - 1.0),
+    );
+    let clip = Rect::from_min_max(pos2(clip_left, rect.top()), rect.max);
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(clip))
+        .rect_filled(chosen, 0.0, p.accent.gamma_multiply(0.35));
+}
+
+/// The character under `x` in `text`, which starts at `origin`.
+fn col_at(x: f32, origin: f32, char_w: f32, text: &str) -> usize {
+    let col = ((x - origin) / char_w).round().max(0.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let col = col as usize;
+    col.min(text.chars().count())
+}
+
+/// The characters `cols` of `text` (`usize::MAX` is the end).
+fn slice_chars(text: &str, cols: Range<usize>) -> String {
+    text.chars()
+        .skip(cols.start)
+        .take(cols.end.saturating_sub(cols.start))
+        .collect()
 }
 
 pub fn is_image(path: &str) -> bool {
@@ -1018,6 +1265,25 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragged_text_spans_lines() {
+        let sel = TextSel {
+            side: 0,
+            anchor: (3, 4),
+            head: (1, 2),
+        };
+        assert_eq!(sel.cols(0, 0), None);
+        assert_eq!(sel.cols(1, 0), Some(2..usize::MAX));
+        assert_eq!(sel.cols(2, 0), Some(0..usize::MAX));
+        assert_eq!(sel.cols(3, 0), Some(0..4));
+        assert_eq!(sel.cols(2, 1), None);
+        assert_eq!(slice_chars("año nuevo", 1..usize::MAX), "ño nuevo");
+        assert_eq!(slice_chars("año nuevo", 0..3), "año");
+        assert_eq!(col_at(100.0 + 7.0 * 2.4, 100.0, 7.0, "abcdef"), 2);
+        assert_eq!(col_at(10.0, 100.0, 7.0, "abcdef"), 0);
+        assert_eq!(col_at(900.0, 100.0, 7.0, "abcdef"), 6);
+    }
 
     #[test]
     fn side_by_side_pairs_removed_with_added() {

@@ -1393,6 +1393,8 @@ const SHORTCUTS: &[(&str, thundergit_core::Text)] = &[
     ("Space", i18n::SHORTCUT_STAGE),
     ("Ctrl+Click / Shift+Click", i18n::SHORTCUT_MULTI),
     ("Ctrl+A", i18n::SHORTCUT_SELECT_ALL),
+    ("Double click", i18n::SHORTCUT_OPEN_FILE),
+    ("Ctrl+C", i18n::SHORTCUT_COPY_TEXT),
     ("Ctrl+Tab / Ctrl+Shift+Tab", i18n::SHORTCUT_TABS),
     ("Ctrl+W", i18n::SHORTCUT_CLOSE_TAB),
     ("Ctrl+T", i18n::SHORTCUT_HOME),

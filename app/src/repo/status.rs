@@ -562,8 +562,15 @@ impl FileStatus {
             && let Some(Row::File { entry, .. }) = rows.get(row)
         {
             let e = entries[*entry].clone();
+            let kind = match side {
+                Side::Staged => e.staged,
+                Side::Unstaged => e.unstaged,
+            };
             if e.is_conflict() {
                 acts.push(Action::Conflict(e.path));
+            } else if out.double && kind != Some(ChangeKind::Deleted) {
+                // A double click opens the file; Enter (and Space) stage it.
+                acts.push(Action::OpenFile(e.path));
             } else {
                 acts.push(Action::Run(stage_toggle(side, &e)));
             }
@@ -1113,6 +1120,9 @@ fn file_menu(ui: &mut Ui, side: Side, e: &StatusEntry, data: &Data<'_>, acts: &m
     }
     if ui.button(tr(i18n::OPEN_FILE)).clicked() {
         act(ui, acts, Action::OpenFile(path.clone()));
+    }
+    if cfg!(windows) && ui.button(tr(i18n::OPEN_WITH)).clicked() {
+        act(ui, acts, Action::OpenWith(path.clone()));
     }
     if ui.button(tr(i18n::SHOW_IN_EXPLORER)).clicked() {
         act(ui, acts, Action::Reveal(path.clone()));

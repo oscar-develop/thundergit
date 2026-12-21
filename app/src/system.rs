@@ -126,6 +126,15 @@ pub fn open_file(editor: &str, path: &Path, dir: &Path) -> std::io::Result<()> {
     spawn(command)
 }
 
+/// Windows' "Open with" dialog for a file: the user picks the program, once or always.
+pub fn open_with(path: &Path) -> std::io::Result<()> {
+    let mut command = Command::new("rundll32.exe");
+    command
+        .arg("shell32.dll,OpenAs_RunDLL")
+        .arg(path.to_string_lossy().replace('/', "\\"));
+    command.spawn().map(drop)
+}
+
 /// Git Bash, from the Git for Windows that `git_exe` belongs to (`…\Git\cmd\git.exe`,
 /// `…\Git\mingw64\bin\git.exe`), or from the usual install folders.
 pub fn git_bash(git_exe: &Path) -> Option<PathBuf> {

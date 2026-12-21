@@ -1144,6 +1144,10 @@ impl CommitPanel {
                 acts.push(Action::OpenFile(file.path.clone()));
                 ui.close();
             }
+            if cfg!(windows) && ui.button(tr(i18n::OPEN_WITH)).clicked() {
+                acts.push(Action::OpenWith(file.path.clone()));
+                ui.close();
+            }
             if ui.button(tr(i18n::SHOW_IN_EXPLORER)).clicked() {
                 acts.push(Action::Reveal(file.path.clone()));
                 ui.close();

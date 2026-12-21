@@ -28,6 +28,8 @@ pub struct ListOutput {
     pub clicked: Option<(usize, Pos2)>,
     /// Double click or Enter.
     pub opened: Option<usize>,
+    /// `opened` came from a double click, not from Enter.
+    pub double: bool,
     pub copy: bool,
 }
 
@@ -69,7 +71,7 @@ impl ListState {
         self.marked.retain(|s| *s < total);
 
         let has_focus = ui.memory(|m| m.has_focus(id));
-        let (mut opened, mut copy) = (None, false);
+        let (mut opened, mut copy, mut double) = (None, false, false);
         if has_focus {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -117,6 +119,7 @@ impl ListState {
                 clicked = Some((row, pos));
                 if response.double_clicked() {
                     opened = Some(row);
+                    double = true;
                 }
             }
         }
@@ -145,6 +148,7 @@ impl ListState {
             response,
             clicked,
             opened,
+            double,
             copy,
         }
     }

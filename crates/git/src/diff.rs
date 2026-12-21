@@ -194,6 +194,17 @@ fn args(target: &DiffTarget, options: DiffOptions) -> Vec<String> {
     args
 }
 
+/// Whether git only warned (or wrote nothing) on stderr. A warning can span several lines, so
+/// what matters is that the text starts with one and has no `error:`/`fatal:` line.
+fn only_warnings(stderr: &str) -> bool {
+    let text = stderr.trim();
+    text.is_empty()
+        || (text.starts_with("warning:")
+            && !text
+                .lines()
+                .any(|l| l.starts_with("error:") || l.starts_with("fatal:")))
+}
+
 /// Runs the diff and parses it, cutting it if it's huge.
 pub async fn read(
     git: &Git,
@@ -219,8 +230,10 @@ pub async fn read(
         .await;
     match result {
         Ok(output) => {
-            // `--no-index` ends with 1 when there are differences.
-            let fine = output.success() || (output.code == Some(1) && output.stderr.is_empty());
+            // `--no-index` ends with 1 when there are differences, and may warn about line endings
+            // (`LF will be replaced by CRLF`) without anything being wrong.
+            let fine =
+                output.success() || (output.code == Some(1) && only_warnings(&output.stderr));
             if !fine {
                 return Err(GitError::Failed {
                     command: "diff".into(),
@@ -519,6 +532,16 @@ pub fn build_patch(diff: &FileDiff, selection: &Selection, reverse: bool) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_ending_warnings_are_not_failures() {
+        assert!(only_warnings(""));
+        assert!(only_warnings(
+            "warning: in the working copy of 'a/b.java', LF will be replaced by CRLF\nthe next time Git touches it\n"
+        ));
+        assert!(!only_warnings("fatal: bad revision"));
+        assert!(!only_warnings("warning: x\nerror: could not read"));
+    }
 
     const SAMPLE: &str = "diff --git a/f.txt b/f.txt
 index 1111111..2222222 100644
