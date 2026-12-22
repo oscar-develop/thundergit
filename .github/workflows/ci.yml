@@ -1,4 +1,4 @@
-# Builds and tests on Windows and Linux (macOS is left out for now: see docs/DECISIONS.md). The
+# Builds and tests on Windows, Linux and macOS (this one may fail: see docs/DECISIONS.md). The
 # engine's tests create repositories in temporary folders with the runner's own git, so nothing
 # else is needed.
 name: CI
@@ -16,10 +16,11 @@ jobs:
   check:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

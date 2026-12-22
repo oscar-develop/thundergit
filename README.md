@@ -21,13 +21,13 @@
 
 <p align="center">
   <a href="https://github.com/oscar-develop/thundergit/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/oscar-develop/thundergit?label=download&labelColor=232326&color=FFC107"></a>
-  <img alt="Windows 10 and 11, x64 and ARM64" src="https://img.shields.io/badge/Windows-x64_%7C_ARM64-3d3d44?labelColor=232326">
+  <img alt="Windows, Linux and macOS, x64 and ARM64" src="https://img.shields.io/badge/Windows_%7C_Linux_%7C_macOS-x64_%7C_ARM64-3d3d44?labelColor=232326">
   <a href="#license"><img alt="MIT or Apache-2.0 license" src="https://img.shields.io/badge/license-MIT_or_Apache--2.0-3d3d44?labelColor=232326"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-Setup-x64.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC107?style=for-the-badge&logo=windows11&logoColor=black"></a>
-  <a href="#download"><img alt="MSI, portable and ARM64" src="https://img.shields.io/badge/MSI_%C2%B7_Portable_%C2%B7_ARM64-232326?style=for-the-badge"></a>
+  <a href="#download"><img alt="Linux, macOS and the other Windows formats" src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_More-232326?style=for-the-badge"></a>
   <br>
   <a href="https://thundercode.es/thundergit"><img alt="Website" src="https://img.shields.io/badge/thundercode.es%2Fthundergit-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
 </p>
@@ -120,15 +120,37 @@ section that explains every feature, with a search.
 
 ## Download
 
+**Windows 10 and 11:**
+
 | | x64 | ARM64 |
 |---|---|---|
 | Installer, per user, no administrator rights | [ThunderGit-Setup-x64.exe](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-Setup-x64.exe) | [ThunderGit-Setup-arm64.exe](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-Setup-arm64.exe) |
 | MSI, for the whole machine (GPO, Intune) | [ThunderGit-x64.msi](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-x64.msi) | [ThunderGit-arm64.msi](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-arm64.msi) |
 | Portable ZIP, settings next to the executable | [ThunderGit-portable-x64.zip](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-portable-x64.zip) | [ThunderGit-portable-arm64.zip](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-portable-arm64.zip) |
 
-ThunderGit needs [Git for Windows](https://git-scm.com/download/win). If it can't find git, the status bar says so and
-links to the download; another git can be chosen in Settings › Git. When a new version is out, ThunderGit tells you, and
-the installer version updates itself.
+**Linux** (x64 and ARM64, any distribution with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36…):
+
+| | x64 | ARM64 |
+|---|---|---|
+| AppImage, one file for any distribution | [ThunderGit-linux-x64.AppImage](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-x64.AppImage) | [ThunderGit-linux-arm64.AppImage](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-arm64.AppImage) |
+| .deb, for Debian, Ubuntu and Mint | [ThunderGit-linux-x64.deb](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-x64.deb) | [ThunderGit-linux-arm64.deb](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-arm64.deb) |
+| .tar.gz, just the executable | [ThunderGit-linux-x64.tar.gz](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-x64.tar.gz) | [ThunderGit-linux-arm64.tar.gz](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-linux-arm64.tar.gz) |
+
+Make the AppImage executable (file properties, or `chmod +x`) and open it; install the .deb with your software center or
+`sudo apt install ./ThunderGit-linux-x64.deb`. Saving passwords needs a secret service (GNOME Keyring, KWallet) and the file
+dialogs need `xdg-desktop-portal`; GNOME and KDE bring both.
+
+**macOS** 11 or newer, Apple Silicon and Intel: [ThunderGit-macos-universal.dmg](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-macos-universal.dmg). Drag ThunderGit to Applications, and install git if you don't have it.
+It is not notarized by Apple yet, so the first time macOS refuses to open it: go to **System Settings › Privacy & Security**
+and choose **Open Anyway**.
+
+The Linux and macOS versions pass the same automated tests as the Windows one but have had much less use: please
+[report](https://github.com/oscar-develop/thundergit/issues/new/choose) anything odd. On both, new versions are announced and the
+download page is opened; only the Windows installer updates itself.
+
+ThunderGit needs git: [Git for Windows](https://git-scm.com/download/win), your distribution's `git` package or, on macOS,
+`xcode-select --install`. If it can't find git, the status bar says so and
+links to the download; another git can be chosen in Settings › Git.
 
 ## How fast
 
@@ -152,7 +174,7 @@ Lists and the history are drawn row by row, only the rows on screen, so their si
 ThunderGit never stores passwords of its own. git's credential helper (Git Credential Manager comes with Git for
 Windows) does its job as usual. When git or ssh need to ask you something (a user name, a token, an SSH key's
 passphrase), ThunderGit shows the question in its own dialog; it can remember the answer, only if you tick the box, in
-the Windows Credential Manager. The tokens of your GitHub and GitLab accounts are kept there too, and nowhere else.
+the system keyring (Windows Credential Manager, macOS Keychain, Secret Service on Linux). The tokens of your GitHub and GitLab accounts are kept there too, and nowhere else.
 Details in [SECURITY.md](SECURITY.md).
 
 ## Build from source

@@ -188,6 +188,13 @@ Ctrl+A all. Space, the box of a chosen file and the menu act on all of them.
 
 ## Continuous integration
 
-**CI runs on Windows and Linux only, for now.** ThunderGit ships for Windows alone, and Linux already checks that the
-code isn't tied to one system. The macOS job kept being cancelled after 15 minutes without a runner ever picking it up,
-which turned `main` red for no fault in the code. It comes back when there is a macOS build to ship.
+**The macOS job of the CI may fail without turning `main` red.** ThunderGit has a macOS build, so its tests run there too,
+but GitHub sometimes cancels that job after 15 minutes without giving it a runner. For the same reason a release draft is
+created without the .dmg, with a warning, when the macOS job doesn't finish.
+
+**Linux packages are built on Ubuntu 22.04 and macOS gets one universal .dmg.** The oldest runner gives the oldest glibc
+(2.35), which decides the distributions they run on. One .dmg for both processors is bigger, but nobody has to know which
+Mac they have.
+
+**The app doesn't register itself to open folders on Linux.** Declaring `inode/directory` in the menu entry can make it the
+default file manager of some desktops.
