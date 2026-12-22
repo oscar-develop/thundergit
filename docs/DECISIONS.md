@@ -160,3 +160,9 @@ Ctrl+A all. Space, the box of a chosen file and the menu act on all of them.
 
 **Forcing is a box in the confirmation, not another menu entry.** Deleting a branch offers "Delete even if not merged
 (-D)"; ticking it makes the button ask for a second click, as every forced operation does.
+
+## Continuous integration
+
+**CI runs on Windows and Linux only, for now.** ThunderGit ships for Windows alone, and Linux already checks that the
+code isn't tied to one system. The macOS job kept being cancelled after 15 minutes without a runner ever picking it up,
+which turned `main` red for no fault in the code. It comes back when there is a macOS build to ship.

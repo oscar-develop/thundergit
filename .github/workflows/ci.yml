@@ -1,5 +1,6 @@
-# Builds and tests on Windows, macOS and Linux. The engine's tests create repositories in
-# temporary folders with the runner's own git, so nothing else is needed.
+# Builds and tests on Windows and Linux (macOS is left out for now: see docs/DECISIONS.md). The
+# engine's tests create repositories in temporary folders with the runner's own git, so nothing
+# else is needed.
 name: CI
 
 on:
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
