@@ -186,7 +186,7 @@ impl Select {
         Popup::menu(&response)
             .id(popup_id)
             .gap(5.0)
-            .width(width.max((longest + 48.0).min(520.0)))
+            .width(width.max((longest + ROW_EXTRA + LIST_FRAME).min(520.0)))
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(ui.available_width());
@@ -243,6 +243,12 @@ impl Select {
         }
     }
 }
+
+/// Room a row of a drop-down leaves around its text, for the tick.
+const ROW_EXTRA: f32 = 39.0;
+
+/// Margin and border of the open list, both sides.
+const LIST_FRAME: f32 = 16.0;
 
 /// A row of an open drop-down; the value in use has a tick.
 fn choice<T>(ui: &mut Ui, c: &Choice<T>, selected: bool) -> Response {
@@ -853,6 +859,32 @@ mod tests {
         assert_eq!(initials("ana maria ruiz"), "AR");
         assert_eq!(initials("oscar"), "O");
         assert_eq!(initials(""), "");
+    }
+
+    /// The open list has room for its longest option.
+    #[test]
+    fn the_longest_option_is_not_cut() {
+        for longest in [
+            "Short",
+            "Not so short any more",
+            "A much longer option than any other one",
+        ] {
+            let mut h = Harness::new_ui(move |ui| {
+                theme::install(ui.ctx());
+                let choices = [Choice::new(0, "One"), Choice::new(1, longest)];
+                Select::new(ui, "s", "One").show(ui, &mut 0, &choices);
+            });
+            h.get_by_role(Role::ComboBox).click();
+            h.run_steps(4);
+            let row = h.get_by_role_and_label(Role::Button, longest).rect();
+            let text = h
+                .ctx
+                .fonts_mut(|f| f.layout_no_wrap(longest.into(), theme::body(), Color32::WHITE))
+                .size()
+                .x;
+            let room = row.width() - ROW_EXTRA;
+            assert!(room >= text, "{longest}: {room} for {text}");
+        }
     }
 
     #[test]
