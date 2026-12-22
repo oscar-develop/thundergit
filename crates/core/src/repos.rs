@@ -1,6 +1,6 @@
 //! The saved repositories and the session (which ones were open).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ pub struct Session {
     pub views: BTreeMap<String, String>,
     /// Sizes of the split panels, by name.
     pub splits: BTreeMap<String, f32>,
+    /// Folders of the repository list left collapsed.
+    pub folded: BTreeSet<String>,
 }
 
 #[cfg(test)]

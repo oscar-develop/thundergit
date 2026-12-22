@@ -21,12 +21,13 @@ use super::diff_view::{DiffView, Mode};
 use super::{Action, Data, dialogs, short, when};
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
+use crate::widgets::controls::{self, Choice, Select};
 use crate::widgets::icons;
 use crate::widgets::list::{ListSpec, ListState, line_job};
 
-pub const ROW: f32 = 24.0;
+pub const ROW: f32 = 28.0;
 const LANE: f32 = 13.0;
-const HEADER: f32 = 24.0;
+const HEADER: f32 = 28.0;
 
 /// Colours of the graph lanes.
 pub fn lane_color(index: u8, p: &Palette) -> Color32 {
@@ -208,45 +209,56 @@ impl History {
             .collect();
         let p = palette(ui);
         // Filters.
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
+        controls::view_bar(ui, |ui| {
             let before = self.query.clone();
-            egui::ComboBox::from_id_salt("history-branches")
-                .selected_text(if self.query.all {
-                    tr(i18n::ALL_BRANCHES)
-                } else {
-                    tr(i18n::CURRENT_BRANCH)
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.query.all, true, tr(i18n::ALL_BRANCHES));
-                    ui.selectable_value(&mut self.query.all, false, tr(i18n::CURRENT_BRANCH));
-                });
-            egui::ComboBox::from_id_salt("history-order")
-                .selected_text(match self.query.order {
-                    Order::Date => tr(i18n::DATE_ORDER),
-                    Order::Topo => tr(i18n::TOPO_ORDER),
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.query.order, Order::Date, tr(i18n::DATE_ORDER));
-                    ui.selectable_value(&mut self.query.order, Order::Topo, tr(i18n::TOPO_ORDER));
-                });
-            ui.add_enabled(
-                self.query.all,
-                egui::Checkbox::new(&mut self.query.remotes, tr(i18n::SHOW_REMOTES)),
-            );
+            let branches = [
+                Choice::new(true, tr(i18n::ALL_BRANCHES)),
+                Choice::new(false, tr(i18n::CURRENT_BRANCH)),
+            ];
+            let shown = if self.query.all {
+                tr(i18n::ALL_BRANCHES)
+            } else {
+                tr(i18n::CURRENT_BRANCH)
+            };
+            Select::new(ui, "history-branches", shown)
+                .icon(&icons::BRANCH)
+                .show(ui, &mut self.query.all, &branches);
+            let orders = [
+                Choice::new(Order::Date, tr(i18n::DATE_ORDER)),
+                Choice::new(Order::Topo, tr(i18n::TOPO_ORDER)),
+            ];
+            let shown = match self.query.order {
+                Order::Date => tr(i18n::DATE_ORDER),
+                Order::Topo => tr(i18n::TOPO_ORDER),
+            };
+            Select::new(ui, "history-order", shown)
+                .icon(&icons::HISTORY)
+                .show(ui, &mut self.query.order, &orders);
+            ui.add_space(4.0);
+            ui.add_enabled_ui(self.query.all, |ui| {
+                controls::toggle(ui, &mut self.query.remotes, tr(i18n::SHOW_REMOTES));
+            });
+            ui.add_space(4.0);
             if self.query != before {
                 self.reload(link);
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text(tr(i18n::FILTER_COMMITS))
-                    .desired_width(220.0),
-            );
+            // The number of commits needs its room on the right; in the narrowest windows the
+            // filter takes it.
+            let room = ui.available_width() - 110.0;
+            let counted = room >= 100.0;
+            let width = if counted {
+                room.min(270.0)
+            } else {
+                (room + 100.0).max(60.0)
+            };
+            controls::search_field(ui, &mut self.filter, tr(i18n::FILTER_COMMITS), width);
             if !self.done {
                 ui.spinner();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
+                if !counted {
+                    return;
+                }
                 ui.label(
                     RichText::new(i18n::count(
                         self.rows.len(),
@@ -272,6 +284,8 @@ impl History {
                     ui.max_rect().top(),
                     Stroke::new(1.0, p.line),
                 );
+                // Without this the panel shrinks to its content and forgets its height.
+                ui.set_min_size(ui.available_size());
                 self.panel.ui(ui, data, settings, link, acts);
             });
         egui::CentralPanel::no_frame().show(ui, |ui| self.table(ui, data, link, acts));
@@ -338,7 +352,7 @@ impl History {
                 .map(|g| g.width)
                 .max()
                 .unwrap_or(1);
-            (f32::from(widest) * LANE + 12.0).clamp(52.0, 260.0)
+            (f32::from(widest) * LANE + 19.0).clamp(56.0, 267.0)
         } else {
             0.0
         };
@@ -437,14 +451,22 @@ impl History {
                 let galley =
                     painter.layout_job(line_job(&commit.summary, theme::body(), p.ink, width));
                 painter.galley(pos2(x, y - galley.size().y / 2.0), galley, p.ink);
-                for (x, w, text, color, font) in [
-                    (date_x, date_w, when(commit.time), p.muted, theme::small()),
+                for (x, w, text, color, font, avatar) in [
+                    (
+                        date_x,
+                        date_w,
+                        when(commit.time),
+                        p.muted,
+                        theme::small(),
+                        false,
+                    ),
                     (
                         author_x,
                         author_w,
                         commit.author.to_string(),
                         p.ink,
                         theme::small(),
+                        true,
                     ),
                     (
                         hash_x,
@@ -452,10 +474,21 @@ impl History {
                         commit.id.to_string()[..8].to_owned(),
                         p.muted,
                         theme::mono(),
+                        false,
                     ),
                 ] {
-                    let galley = painter.layout_job(line_job(&text, font, color, w - 10.0));
-                    painter.galley(pos2(x + 6.0, y - galley.size().y / 2.0), galley, color);
+                    let galley = painter.layout_job(line_job(
+                        &text,
+                        font,
+                        color,
+                        w - if avatar { 35.0 } else { 10.0 },
+                    ));
+                    let mut x = x + 6.0;
+                    if avatar {
+                        controls::paint_avatar(painter, pos2(x + 9.0, y), 9.5, &commit.author, p);
+                        x += 25.0;
+                    }
+                    painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
                 }
             },
         );
@@ -487,7 +520,7 @@ impl History {
             ui.ctx().copy_text(commit.id.to_string());
         }
         let selected = self.list.selected.and_then(|i| self.index_at(i));
-        out.response.context_menu(|ui| {
+        controls::context_menu(&out.response, |ui| {
             if let Some(index) = selected {
                 self.commit_menu(ui, index, data, acts);
             }
@@ -597,7 +630,7 @@ impl History {
                 },
             );
         }
-        ui.menu_button(tr(i18n::RESET_TO_HERE), |ui| {
+        controls::menu_button(ui, tr(i18n::RESET_TO_HERE), |ui| {
             for (mode, name, help) in [
                 (ResetMode::Soft, i18n::RESET_SOFT, i18n::RESET_SOFT_HELP),
                 (ResetMode::Mixed, i18n::RESET_MIXED, i18n::RESET_MIXED_HELP),
@@ -722,7 +755,7 @@ fn checkout_detached(id: Oid) -> Action {
 
 /// Draws the lanes of one row and the commit's dot.
 pub fn paint_graph(painter: &Painter, rect: Rect, row: &GraphRow, head: bool, p: &Palette) {
-    let x = |lane: u16| rect.left() + 8.0 + f32::from(lane) * LANE;
+    let x = |lane: u16| rect.left() + 15.0 + f32::from(lane) * LANE;
     let top = rect.top();
     let mid = rect.center().y;
     let bottom = rect.bottom();
@@ -763,40 +796,39 @@ pub fn paint_graph(painter: &Painter, rect: Rect, row: &GraphRow, head: bool, p:
 pub fn paint_label(painter: &Painter, at: Pos2, label: &RefLabel, p: &Palette) -> f32 {
     let (fill, ink, stroke) = match label.kind {
         RefKind::Head => (p.accent, p.on_accent, None),
-        RefKind::Branch => (p.accent.gamma_multiply(0.28), p.ink, Some(p.accent)),
-        RefKind::Remote => (p.key.gamma_multiply(0.18), p.ink, Some(p.key)),
-        RefKind::Tag => (p.number.gamma_multiply(0.2), p.ink, Some(p.number)),
+        RefKind::Branch => (p.accent.gamma_multiply(0.18), p.accent_ink, Some(p.accent)),
+        RefKind::Remote => (p.key.gamma_multiply(0.15), p.key, Some(p.key)),
+        RefKind::Tag => (p.number.gamma_multiply(0.15), p.number, Some(p.number)),
         RefKind::Stash => (p.raised, p.muted, None),
     };
-    // Tags carry a small tag icon before the name.
-    let icon = if label.kind == RefKind::Tag {
-        13.0
-    } else {
-        0.0
+    // What it is, before the name.
+    let kind = match label.kind {
+        RefKind::Head | RefKind::Branch => &icons::BRANCH,
+        RefKind::Remote => &icons::REMOTE,
+        RefKind::Tag => &icons::TAG,
+        RefKind::Stash => &icons::STASH,
     };
+    let icon = 14.0;
     let galley = painter.layout_no_wrap(label.name.clone(), theme::small(), ink);
     let size = galley.size();
     let rect = Rect::from_min_size(
         pos2(at.x, at.y - size.y / 2.0 - 2.0),
-        vec2(size.x.min(220.0) + 10.0 + icon, size.y + 4.0),
+        vec2(size.x.min(220.0) + 14.0 + icon, size.y + 4.0),
     );
-    painter.rect_filled(rect, 4.0, fill);
+    painter.rect_filled(rect, 6.0, fill);
     if let Some(stroke) = stroke {
         painter.rect_stroke(
             rect,
-            4.0,
-            Stroke::new(1.0, stroke),
+            6.0,
+            Stroke::new(1.0, stroke.gamma_multiply(0.5)),
             egui::StrokeKind::Inside,
         );
     }
     painter
         .with_clip_rect(rect.intersect(painter.clip_rect()))
-        .galley(rect.min + vec2(5.0 + icon, 2.0), galley, ink);
-    if icon > 0.0 {
-        let at =
-            Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(11.0, 11.0));
-        icons::paint(painter, at, &icons::TAG, ink);
-    }
+        .galley(rect.min + vec2(7.0 + icon, 2.0), galley, ink);
+    let at = Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(11.0, 11.0));
+    icons::paint(painter, at, kind, ink);
     rect.right()
 }
 
@@ -970,14 +1002,14 @@ impl CommitPanel {
         }
         let p = palette(ui);
         if self.details.is_none() && self.compare.is_none() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(30.0);
-                if self.req.is_some() || self.compare_req.is_some() {
+            if self.req.is_some() || self.compare_req.is_some() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(30.0);
                     ui.spinner();
-                } else {
-                    ui.label(RichText::new(tr(i18n::SELECT_A_COMMIT)).color(p.muted));
-                }
-            });
+                });
+            } else {
+                controls::empty_state(ui, &icons::COMMIT, tr(i18n::SELECT_A_COMMIT), "");
+            }
             return;
         }
         let width = ui.available_width();
@@ -988,7 +1020,7 @@ impl CommitPanel {
             .frame(
                 egui::Frame::new()
                     .fill(p.bg)
-                    .inner_margin(egui::Margin::same(8)),
+                    .inner_margin(egui::Margin::same(12)),
             )
             .show(ui, |ui| {
                 self.header(ui, data, link, acts);
@@ -1049,15 +1081,23 @@ impl CommitPanel {
                         }
                     }
                 });
-                ui.label(
-                    RichText::new(format!(
-                        "{} <{}>  ·  {}",
-                        d.author.name,
-                        d.author.email,
-                        when(d.author.time)
-                    ))
-                    .small(),
-                );
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                    controls::paint_avatar(ui.painter(), rect.center(), 16.0, &d.author.name, p);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new(&d.author.name).font(theme::semibold(13.5)));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  ·  {}",
+                                d.author.email,
+                                when(d.author.time)
+                            ))
+                            .small()
+                            .color(p.muted),
+                        );
+                    });
+                });
                 if d.committer.name != d.author.name || d.committer.time != d.author.time {
                     ui.label(
                         RichText::new(format!(
@@ -1092,7 +1132,7 @@ impl CommitPanel {
         let p = palette(ui);
         let files = self.files().to_vec();
         ui.separator();
-        let spec = ListSpec::fill(ui, 22.0, files.len());
+        let spec = ListSpec::fill(ui, 26.0, files.len());
         let out = self.files.show(
             ui,
             ui.scope_id().with(("commit-file-list", self.salt)),
@@ -1101,31 +1141,34 @@ impl CommitPanel {
                 let file = &files[row];
                 let r = viewport.row_rect(row);
                 let y = r.center().y;
-                paint_kind(painter, pos2(r.left() + 12.0, y), file.kind, p);
+                paint_kind(painter, pos2(r.left() + 18.0, y), file.kind, p);
                 let text = match &file.old_path {
                     Some(old) => format!("{old} → {}", file.path),
                     None => file.path.clone(),
                 };
                 let stats = if file.binary {
-                    "bin".to_owned()
+                    vec![("bin".to_owned(), p.muted)]
                 } else {
-                    format!("+{} −{}", file.additions, file.deletions)
+                    vec![
+                        (format!("−{}", file.deletions), p.error),
+                        (format!("+{}", file.additions), p.ok),
+                    ]
                 };
-                let stats_galley = painter.layout_no_wrap(stats, theme::small(), p.muted);
-                let stats_w = stats_galley.size().x;
-                painter.galley(
-                    pos2(r.right() - stats_w - 6.0, y - stats_galley.size().y / 2.0),
-                    stats_galley,
-                    p.muted,
-                );
+                let mut stats_w = 0.0;
+                for (text, color) in stats {
+                    let galley = painter.layout_no_wrap(text, theme::small(), color);
+                    stats_w += galley.size().x + 6.0;
+                    let at = pos2(r.right() - stats_w - 6.0, y - galley.size().y / 2.0);
+                    painter.galley(at, galley, color);
+                }
                 let galley = painter.layout_job(line_job(
                     &text,
                     theme::body(),
                     p.ink,
-                    r.width() - stats_w - 40.0,
+                    r.width() - stats_w - 46.0,
                 ));
                 painter.galley(
-                    pos2(r.left() + 26.0, y - galley.size().y / 2.0),
+                    pos2(r.left() + 32.0, y - galley.size().y / 2.0),
                     galley,
                     p.ink,
                 );
@@ -1138,7 +1181,7 @@ impl CommitPanel {
         {
             self.diff.open(link, target, self.diff_options());
         }
-        out.response.context_menu(|ui| {
+        controls::context_menu(&out.response, |ui| {
             let Some(file) = selected else { return };
             if ui.button(tr(i18n::OPEN_FILE)).clicked() {
                 acts.push(Action::OpenFile(file.path.clone()));
@@ -1176,8 +1219,8 @@ thread_local! {
 /// The letter of a change in a small coloured square.
 pub fn paint_kind(painter: &Painter, center: Pos2, kind: ChangeKind, p: &Palette) {
     let color = kind_color(kind, p);
-    let rect = Rect::from_center_size(center, vec2(15.0, 15.0));
-    painter.rect_filled(rect, 3.0, color.gamma_multiply(0.22));
+    let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
+    painter.rect_filled(rect, 4.0, color.gamma_multiply(0.2));
     painter.text(
         center,
         Align2::CENTER_CENTER,

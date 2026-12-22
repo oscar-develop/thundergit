@@ -115,6 +115,7 @@ texts! {
     CHERRY_PICK_BODY = "Se aplicarán los cambios de este commit sobre la rama actual.", "S'aplicaran els canvis d'aquest commit sobre la branca actual.", "The changes of this commit will be applied on top of the current branch.";
     CHERRY_PICK_IN_PROGRESS = "Cherry-pick en curso", "Cherry-pick en curs", "Cherry-pick in progress";
     CHOOSE_EVERY_REGION = "Elige una versión para cada región en conflicto", "Tria una versió per a cada regió en conflicte", "Choose a version for every region in conflict";
+    CLEAR = "Vaciar", "Buida", "Clear";
     CLEAR_SELECTION = "Quitar la selección", "Treu la selecció", "Clear selection";
     CLICK_AGAIN = "Pulsa otra vez para confirmar", "Prem un altre cop per confirmar", "Click again to confirm";
     CLICK_TO_SELECT_LINES = "Clic para elegir líneas; Mayús+clic para un rango; arrastra para seleccionar texto", "Clic per triar línies; Maj+clic per a un interval; arrossega per seleccionar text", "Click to pick lines; Shift+click for a range; drag to select text";
@@ -582,6 +583,17 @@ texts! {
     REFRESHED = "Repositorio actualizado", "Repositori actualitzat", "Repository refreshed";
     OP_DONE = "Hecho", "Fet", "Done";
     PICK_BRANCH = "Elegir rama", "Tria la branca", "Pick branch";
+    SELECT = "Seleccionar", "Selecciona", "Select";
+    FOLD_ALL = "Plegar todas", "Plega-les totes", "Collapse all";
+    UNFOLD_ALL = "Desplegar todas", "Desplega-les totes", "Expand all";
+    SELECT_ALL_REPOS = "Seleccionar todos", "Selecciona'ls tots", "Select all";
+    SELECTED_ONE = "seleccionado", "seleccionat", "selected";
+    SELECTED_MANY = "seleccionados", "seleccionats", "selected";
+    REPOSITORY_ONE = "repositorio", "repositori", "repository";
+    REPOSITORY_MANY = "repositorios", "repositoris", "repositories";
+    REMOVE_REPOS_BODY = "Se quitarán de la lista de ThunderGit. Las carpetas no se tocan.", "Es trauran de la llista de ThunderGit. Les carpetes no es toquen.", "They will be removed from ThunderGit's list. The folders are not touched.";
+    PULL_REPOS_HELP = "Pull solo si es avance rápido: donde haría falta un merge, no se toca nada", "Pull només si és avanç ràpid: on caldria un merge, no es toca res", "Pull only if it is a fast-forward: where a merge would be needed, nothing is touched";
+    SOME_REPOS_FAILED = "Ha fallado en algunos repositorios", "Ha fallat en alguns repositoris", "It failed in some repositories";
     PICK_BRANCH_BODY = "Hay varias ramas en el commit que has elegido. ¿A cuál quieres cambiar?", "Hi ha diverses branques al commit que has triat. A quina vols canviar?", "There are several branches on the commit you picked. Which one do you want to check out?";
 }
 

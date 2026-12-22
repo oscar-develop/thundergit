@@ -1,14 +1,14 @@
 //! The repository browser, the first tab: the saved repositories grouped in folders, with
 //! their branch and whether they have changes, plus clone, add, scan a folder and create.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Id, Layout, ProgressBar, Rect, RichText, ScrollArea, Sense, TextEdit, Ui,
-    pos2, vec2,
+    self, Align, Id, Layout, ProgressBar, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2,
+    vec2,
 };
 use thundergit_core::UiError;
 use thundergit_core::link::Waker;
@@ -19,7 +19,7 @@ use thundergit_git::cli::{Call, OnProgress};
 use thundergit_git::ops::{self, CloneOptions};
 use thundergit_git::progress::Progress;
 use thundergit_git::{Git, read, status};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::{self, tr};
@@ -27,6 +27,7 @@ use crate::integrations::Services;
 use crate::remote_repos::{RemoteOut, RemoteRepos};
 use crate::system;
 use crate::theme::{self, dialog, palette};
+use crate::widgets::controls;
 use crate::widgets::icons;
 use crate::widgets::list::line_job;
 
@@ -34,6 +35,8 @@ use crate::widgets::list::line_job;
 const SUMMARY_EVERY: Duration = Duration::from_secs(30);
 /// Folders deeper than this are not scanned.
 const SCAN_DEPTH: usize = 5;
+/// Repositories fetched or pulled at the same time.
+const AT_ONCE: usize = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -50,10 +53,11 @@ pub enum HomeOut {
     Open(PathBuf),
     /// Saves these repositories in the list; with `open`, opens them too.
     Add(Vec<PathBuf>, bool),
-    Remove(PathBuf),
+    Remove(Vec<PathBuf>),
     Rename(PathBuf, String),
-    SetFolder(PathBuf, String),
+    SetFolder(Vec<PathBuf>, String),
     Error(UiError),
+    Toast(String, bool),
     /// Opens the Accounts section of the settings.
     OpenAccounts,
 }
@@ -92,10 +96,37 @@ enum Picking {
     InitPath,
 }
 
+/// What can be done with one repository of the list or with several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    Open,
+    Fetch,
+    Pull,
+    Move,
+    Remove,
+}
+
+/// A fetch or a pull of the chosen repositories.
+struct Batch {
+    title: &'static str,
+    total: usize,
+    done: usize,
+    /// Name and git's output of the ones that failed.
+    failed: Vec<(String, String)>,
+    rx: mpsc::UnboundedReceiver<(String, Result<(), String>)>,
+    cancel: CancellationToken,
+}
+
 #[derive(Default)]
 pub struct Home {
     pub filter: String,
-    selected: Option<PathBuf>,
+    /// The chosen repositories. Those the filter hides are left out of every action.
+    picked: BTreeSet<PathBuf>,
+    /// Where a range chosen with Shift starts.
+    anchor: Option<PathBuf>,
+    batch: Option<Batch>,
+    /// Collapsed folders, kept between sessions.
+    pub folded: BTreeSet<String>,
     pub clone: Option<CloneForm>,
     pub init: Option<InitForm>,
     picking: Option<(Picking, oneshot::Receiver<Option<PathBuf>>)>,
@@ -104,8 +135,8 @@ pub struct Home {
     pub summaries: HashMap<PathBuf, Summary>,
     summary_rx: Option<mpsc::UnboundedReceiver<(PathBuf, Summary)>>,
     last_summary: Option<Instant>,
-    editing: Option<(PathBuf, String, bool)>,
-    removing: Option<PathBuf>,
+    editing: Option<(Vec<PathBuf>, String, bool)>,
+    removing: Option<Vec<PathBuf>>,
     /// Drawn next to the title.
     pub logo: Option<egui::TextureHandle>,
     /// Showing the repositories of the accounts instead of the saved ones.
@@ -323,7 +354,350 @@ impl Home {
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
+        self.poll_batch(&mut out);
         out
+    }
+
+    fn poll_batch(&mut self, out: &mut Vec<HomeOut>) {
+        let Some(batch) = &mut self.batch else { return };
+        while let Ok((name, result)) = batch.rx.try_recv() {
+            batch.done += 1;
+            if let Err(e) = result {
+                batch.failed.push((name, e));
+            }
+        }
+        if batch.done < batch.total {
+            return;
+        }
+        if let Some(batch) = self.batch.take() {
+            // The branches and the changes are read again.
+            self.last_summary = None;
+            if batch.cancel.is_cancelled() {
+                return;
+            }
+            let good = batch.total - batch.failed.len();
+            if good > 0 {
+                let count = i18n::count(good, i18n::REPOSITORY_ONE, i18n::REPOSITORY_MANY);
+                out.push(HomeOut::Toast(format!("{}: {count}", batch.title), true));
+            }
+            if !batch.failed.is_empty() {
+                let detail: Vec<String> = batch
+                    .failed
+                    .iter()
+                    .map(|(name, e)| format!("{name}\n{}", e.trim()))
+                    .collect();
+                out.push(HomeOut::Error(UiError::new(
+                    i18n::SOME_REPOS_FAILED,
+                    detail.join("\n\n"),
+                )));
+            }
+        }
+    }
+
+    /// Fetches or pulls these repositories, a few at a time, in the background.
+    fn start_batch(
+        &mut self,
+        pull: bool,
+        repos: Vec<(PathBuf, String)>,
+        git: &Arc<Git>,
+        runtime: &tokio::runtime::Handle,
+        waker: &Waker,
+    ) {
+        if self.batch.is_some() || repos.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let turns = Arc::new(Semaphore::new(AT_ONCE));
+        self.batch = Some(Batch {
+            title: tr(if pull { i18n::PULL } else { i18n::FETCH }),
+            total: repos.len(),
+            done: 0,
+            failed: Vec::new(),
+            rx,
+            cancel: cancel.clone(),
+        });
+        for (path, name) in repos {
+            let (tx, git, turns) = (tx.clone(), Arc::clone(git), Arc::clone(&turns));
+            let (cancel, waker) = (cancel.clone(), Arc::clone(waker));
+            runtime.spawn(async move {
+                let _turn = turns.acquire_owned().await;
+                // Several pulls at once can't stop to ask about merges: fast-forward or nothing.
+                let call = if pull {
+                    Call::new(["pull", "--ff-only"])
+                } else {
+                    Call::new(["fetch", "--all"])
+                };
+                let result = git
+                    .ok(&path, call.cancel(Some(cancel)))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.output());
+                let _ = tx.send((name, result));
+                waker();
+            });
+        }
+    }
+
+    /// What is running that closing the window would cut short.
+    pub fn close_guard(&self) -> Option<&'static str> {
+        self.batch.as_ref().map(|b| b.title)
+    }
+
+    /// Chooses a repository as a file manager does: `toggle` adds or takes it, `range` adds
+    /// everything from the last one chosen, and otherwise it is the only one.
+    fn choose(&mut self, path: &Path, toggle: bool, range: bool, visible: &[PathBuf]) {
+        let at = |p: &Path| visible.iter().position(|v| v == p);
+        if range
+            && let Some(from) = self.anchor.as_deref().and_then(at)
+            && let Some(to) = at(path)
+        {
+            let rows = &visible[from.min(to)..=from.max(to)];
+            self.picked.extend(rows.iter().cloned());
+            return;
+        }
+        if !toggle {
+            self.picked.clear();
+        }
+        if !toggle || !self.picked.remove(path) {
+            self.picked.insert(path.to_owned());
+        }
+        self.anchor = Some(path.to_owned());
+    }
+
+    fn start(
+        &mut self,
+        task: Task,
+        repos: Vec<&RepoEntry>,
+        git: &Arc<Git>,
+        cx: &crate::shell::AppCx,
+        out: &mut Vec<HomeOut>,
+    ) {
+        let paths = || repos.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        match task {
+            Task::Open => out.extend(paths().into_iter().map(HomeOut::Open)),
+            Task::Fetch | Task::Pull => {
+                let named = repos
+                    .iter()
+                    .map(|r| (r.path.clone(), r.name.clone()))
+                    .collect();
+                self.start_batch(task == Task::Pull, named, git, &cx.runtime, &cx.waker);
+            }
+            Task::Move => {
+                // The group they are in, if it is the same for all.
+                let folder = repos.first().map(|r| r.folder.clone()).unwrap_or_default();
+                let same = repos.iter().all(|r| r.folder == folder);
+                let folder = if same { folder } else { String::new() };
+                self.editing = Some((paths(), folder, true));
+            }
+            Task::Remove => self.removing = Some(paths()),
+        }
+    }
+
+    /// The header of a folder: its box chooses everything in it, the rest collapses it.
+    fn folder_header(
+        &mut self,
+        ui: &mut Ui,
+        folder: &str,
+        items: &[&RepoEntry],
+        filtering: bool,
+    ) -> bool {
+        let p = palette(ui);
+        let unfolded = filtering || !self.folded.contains(folder);
+        ui.add_space(4.0);
+        // What the filter finds is always in sight: there is nothing to collapse meanwhile.
+        let sense = if filtering {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, !filtering, unfolded, folder)
+        });
+        let left = Rect::from_min_size(rect.min, vec2(42.0, rect.height()));
+        let tick = ui.interact(left, response.id.with("tick"), Sense::click());
+        let picked = items
+            .iter()
+            .filter(|r| self.picked.contains(&r.path))
+            .count();
+        let all = picked == items.len();
+        tick.widget_info(|| {
+            let label = format!("{} {folder}", tr(i18n::SELECT));
+            egui::WidgetInfo::selected(egui::Role::CheckBox, true, all, label)
+        });
+        if tick.clicked() {
+            for entry in items {
+                if all {
+                    self.picked.remove(&entry.path);
+                } else {
+                    self.picked.insert(entry.path.clone());
+                }
+            }
+        } else if response.clicked() && !self.folded.remove(folder) {
+            self.folded.insert(folder.to_owned());
+        }
+
+        let painter = ui.painter();
+        let y = rect.center().y;
+        if (response.hovered() && !filtering) || response.has_focus() {
+            painter.rect_filled(rect, 8.0, p.raised);
+        }
+        let square = |x: f32, size: f32| Rect::from_center_size(pos2(x, y), vec2(size, size));
+        let at = square(rect.left() + 22.0, 16.0);
+        controls::paint_check(painter, at, f32::from(u8::from(all)), tick.hovered(), p);
+        if picked > 0 && !all {
+            painter.hline(
+                at.shrink(4.0).x_range(),
+                y,
+                egui::Stroke::new(2.0, p.accent_ink),
+            );
+        }
+        if tick.has_focus() {
+            painter.rect_stroke(
+                at.expand(3.0),
+                6.0,
+                egui::Stroke::new(1.5, p.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let arrow = if unfolded {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        };
+        icons::paint(painter, square(rect.left() + 52.0, 13.0), arrow, p.muted);
+        icons::paint(
+            painter,
+            square(rect.left() + 73.0, 16.0),
+            &icons::FOLDER,
+            p.muted,
+        );
+        // Collapsed, it still tells whether there is something to look at inside.
+        let changes: usize = items
+            .iter()
+            .filter_map(|r| self.summaries.get(&r.path))
+            .map(|s| s.changes)
+            .sum();
+        let mut right = rect.right() - 16.0;
+        if !unfolded && changes > 0 {
+            let text = i18n::count(changes, i18n::CHANGE_ONE, i18n::CHANGE_MANY);
+            let fill = p.accent_ink.gamma_multiply(0.16);
+            right = controls::paint_pill(painter, pos2(right, y), &text, p.accent_ink, fill);
+        }
+        let x = rect.left() + 88.0;
+        let width = (right - x - 50.0).max(40.0);
+        let name = painter.layout_job(line_job(folder, theme::semibold(13.5), p.ink, width));
+        let end = x + name.size().x + 8.0;
+        painter.galley(pos2(x, y - name.size().y / 2.0), name, p.ink);
+        painter.text(
+            pos2(end, y),
+            egui::Align2::LEFT_CENTER,
+            i18n::number(items.len()),
+            theme::small(),
+            p.muted,
+        );
+        unfolded
+    }
+
+    /// The strip over the list: the box that chooses everything and what can be done with the
+    /// chosen ones. It is always there, so choosing doesn't move the rows.
+    fn selection_bar(
+        &mut self,
+        ui: &mut Ui,
+        visible: &[PathBuf],
+        chosen: usize,
+        folders: &[&str],
+        button: &dyn Fn(&mut Ui, &icons::Icon, &str) -> egui::Response,
+    ) -> Option<Task> {
+        let mut task = None;
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::CONTROL);
+            ui.add_space(14.0);
+            let mut all = chosen > 0 && chosen == visible.len();
+            let text = if chosen == 0 {
+                tr(i18n::SELECT_ALL_REPOS).to_owned()
+            } else {
+                i18n::count(chosen, i18n::SELECTED_ONE, i18n::SELECTED_MANY)
+            };
+            ui.add_enabled_ui(!visible.is_empty(), |ui| {
+                if controls::check(ui, &mut all, text).changed() {
+                    self.picked.clear();
+                    if all {
+                        self.picked.extend(visible.iter().cloned());
+                    }
+                }
+            });
+            if chosen > 0 {
+                if icons::icon_button(ui, &icons::CLOSE, tr(i18n::CLEAR_SELECTION)).clicked() {
+                    self.picked.clear();
+                }
+                ui.add_space(8.0);
+                if button(ui, &icons::EXTERNAL, tr(i18n::OPEN)).clicked() {
+                    task = Some(Task::Open);
+                }
+                ui.add_enabled_ui(self.batch.is_none(), |ui| {
+                    if button(ui, &icons::FETCH, tr(i18n::FETCH)).clicked() {
+                        task = Some(Task::Fetch);
+                    }
+                    if button(ui, &icons::PULL, tr(i18n::PULL))
+                        .on_hover_text(tr(i18n::PULL_REPOS_HELP))
+                        .clicked()
+                    {
+                        task = Some(Task::Pull);
+                    }
+                });
+                if button(ui, &icons::FOLDER, tr(i18n::MOVE_TO_FOLDER)).clicked() {
+                    task = Some(Task::Move);
+                }
+                if button(ui, &icons::TRASH, tr(i18n::REMOVE_FROM_LIST)).clicked() {
+                    task = Some(Task::Remove);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !folders.is_empty() {
+                    let fold = folders.iter().any(|f| !self.folded.contains(*f));
+                    let (icon, text) = if fold {
+                        (&icons::FOLD_ALL, i18n::FOLD_ALL)
+                    } else {
+                        (&icons::UNFOLD_ALL, i18n::UNFOLD_ALL)
+                    };
+                    if button(ui, icon, tr(text)).clicked() {
+                        self.folded.clear();
+                        if fold {
+                            self.folded.extend(folders.iter().map(|f| (*f).to_owned()));
+                        }
+                    }
+                }
+                if let Some(batch) = &self.batch {
+                    if icons::icon_button(ui, &icons::CLOSE, tr(i18n::CANCEL)).clicked() {
+                        batch.cancel.cancel();
+                    }
+                    ui.label(format!("{} {}/{}", batch.title, batch.done, batch.total));
+                    ui.spinner();
+                }
+            });
+        });
+        // Nothing of this while a dialog, a menu or a text field has the keyboard.
+        let ctx = ui.ctx();
+        if ctx.text_edit_focused()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ctx)
+        {
+            return task;
+        }
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::COMMAND, egui::Key::A) {
+                self.picked.extend(visible.iter().cloned());
+            }
+            if chosen > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                self.picked.clear();
+            }
+            if chosen > 0 && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) {
+                task = Some(Task::Remove);
+            }
+        });
+        task
     }
 
     pub fn pick(
@@ -345,6 +719,7 @@ impl Home {
 
     pub fn busy(&self) -> bool {
         self.scanning.is_some()
+            || self.batch.is_some()
             || self.clone.as_ref().is_some_and(|c| c.running.is_some())
             || self.init.as_ref().is_some_and(|i| i.running.is_some())
     }
@@ -368,38 +743,57 @@ impl Home {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(28, 18))
             .show(ui, |ui| {
+                // In a narrow window the secondary buttons are only their icon.
+                let compact = ui.available_width() < 1130.0;
+                let secondary = |ui: &mut Ui, icon: &icons::Icon, text: &str| {
+                    if compact {
+                        icons::icon_button(ui, icon, text)
+                    } else {
+                        controls::icon_text_button(ui, icon, text, false)
+                    }
+                };
                 ui.horizontal(|ui| {
                     if let Some(logo) = logo {
                         ui.image((logo.id(), vec2(34.0, 34.0)));
                     }
-                    ui.label(RichText::new(tr(i18n::REPOSITORIES)).size(22.0).strong());
+                    ui.label(RichText::new(tr(i18n::REPOSITORIES)).font(theme::semibold(22.0)));
                     ui.add_space(12.0);
-                    ui.selectable_value(&mut self.remote_tab, false, tr(i18n::LOCAL_REPOSITORIES));
-                    ui.selectable_value(&mut self.remote_tab, true, tr(i18n::REMOTE_REPOSITORIES));
+                    controls::segmented(
+                        ui,
+                        "home-tab",
+                        &mut self.remote_tab,
+                        &[
+                            (false, tr(i18n::LOCAL_REPOSITORIES)),
+                            (true, tr(i18n::REMOTE_REPOSITORIES)),
+                        ],
+                    );
                     ui.add_space(12.0);
                     // The Remote tab has a search of its own, next to the account.
                     if !self.remote_tab {
-                        ui.add(
-                            TextEdit::singleline(&mut self.filter)
-                                .hint_text(tr(i18n::SEARCH_REPOSITORIES))
-                                .desired_width(260.0),
+                        controls::search_field(
+                            ui,
+                            &mut self.filter,
+                            tr(i18n::SEARCH_REPOSITORIES),
+                            (ui.available_width() - if compact { 240.0 } else { 570.0 })
+                                .clamp(120.0, 280.0),
                         );
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(tr(i18n::CREATE_REPO)).clicked() {
+                        if secondary(ui, &icons::PLUS, tr(i18n::CREATE_REPO)).clicked() {
                             self.new_init(None);
                         }
-                        if ui
-                            .button(tr(i18n::SCAN_FOLDER))
+                        if secondary(ui, &icons::SEARCH, tr(i18n::SCAN_FOLDER))
                             .on_hover_text(tr(i18n::SCAN_HELP))
                             .clicked()
                         {
                             self.pick(runtime, waker, None, 1);
                         }
-                        if ui.button(tr(i18n::ADD_EXISTING)).clicked() {
+                        if secondary(ui, &icons::FOLDER, tr(i18n::ADD_EXISTING)).clicked() {
                             self.pick(runtime, waker, None, 0);
                         }
-                        if ui.add(theme::primary_button(ui, tr(i18n::CLONE))).clicked() {
+                        if controls::icon_text_button(ui, &icons::CLONE, tr(i18n::CLONE), true)
+                            .clicked()
+                        {
                             self.new_clone(settings);
                         }
                         if self.scanning.is_some() {
@@ -407,7 +801,7 @@ impl Home {
                         }
                     });
                 });
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 if self.remote_tab {
                     let services = Services { cx, secrets, git };
                     let mut asked = Vec::new();
@@ -427,63 +821,124 @@ impl Home {
                     return;
                 }
                 if repos.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(60.0);
-                        ui.label(RichText::new(tr(i18n::NO_REPOSITORIES)).size(16.0));
-                        ui.label(RichText::new(tr(i18n::NO_REPOSITORIES_HINT)).color(p.muted));
-                    });
+                    controls::empty_state(
+                        ui,
+                        &icons::REPO,
+                        tr(i18n::NO_REPOSITORIES),
+                        tr(i18n::NO_REPOSITORIES_HINT),
+                    );
                     return;
                 }
                 let needle = self.filter.trim().to_lowercase();
                 let mut folders: Vec<&str> = repos.iter().map(|r| r.folder.as_str()).collect();
                 folders.sort_unstable();
                 folders.dedup();
+                self.folded.retain(|f| folders.contains(&f.as_str()));
+                let filtering = !needle.is_empty();
+                // The button that collapses them all: not while the filter shows everything.
+                let foldable: Vec<&str> = folders
+                    .iter()
+                    .copied()
+                    .filter(|f| !f.is_empty() && !filtering)
+                    .collect();
+                let groups: Vec<(&str, Vec<&RepoEntry>)> = folders
+                    .into_iter()
+                    .map(|folder| {
+                        let items = repos
+                            .iter()
+                            .filter(|r| r.folder == folder)
+                            .filter(|r| {
+                                needle.is_empty()
+                                    || r.name.to_lowercase().contains(&needle)
+                                    || r.path
+                                        .display()
+                                        .to_string()
+                                        .to_lowercase()
+                                        .contains(&needle)
+                            })
+                            .collect::<Vec<_>>();
+                        (folder, items)
+                    })
+                    .filter(|(_, items)| !items.is_empty())
+                    .collect();
+                let visible: Vec<PathBuf> = groups
+                    .iter()
+                    .flat_map(|(_, items)| items.iter().map(|r| r.path.clone()))
+                    .collect();
+                let chosen: Vec<&RepoEntry> = groups
+                    .iter()
+                    .flat_map(|(_, items)| items.iter().copied())
+                    .filter(|r| self.picked.contains(&r.path))
+                    .collect();
+                let mut task = self
+                    .selection_bar(ui, &visible, chosen.len(), &foldable, &secondary)
+                    .map(|t| (t, chosen.clone()));
+                // A range goes over what is on screen: not over what is inside a collapsed folder.
+                let shown: Vec<PathBuf> = groups
+                    .iter()
+                    .filter(|(folder, _)| filtering || !self.folded.contains(*folder))
+                    .flat_map(|(_, items)| items.iter().map(|r| r.path.clone()))
+                    .collect();
+                ui.add_space(8.0);
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for folder in folders {
-                            let items: Vec<&RepoEntry> = repos
-                                .iter()
-                                .filter(|r| r.folder == folder)
-                                .filter(|r| {
-                                    needle.is_empty()
-                                        || r.name.to_lowercase().contains(&needle)
-                                        || r.path
-                                            .display()
-                                            .to_string()
-                                            .to_lowercase()
-                                            .contains(&needle)
-                                })
-                                .collect();
-                            if items.is_empty() {
+                        for (folder, items) in groups {
+                            if !folder.is_empty()
+                                && !self.folder_header(ui, folder, &items, filtering)
+                            {
                                 continue;
-                            }
-                            if !folder.is_empty() {
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    icons::paint(
-                                        ui.painter(),
-                                        Rect::from_min_size(ui.cursor().min, vec2(16.0, 16.0)),
-                                        &icons::FOLDER,
-                                        p.muted,
-                                    );
-                                    ui.add_space(20.0);
-                                    ui.label(RichText::new(folder).strong().color(p.muted));
-                                });
                             }
                             for entry in items {
                                 let is_open = open.contains(&entry.path);
-                                let response = self.row(ui, entry, is_open);
-                                if response.clicked() {
-                                    self.selected = Some(entry.path.clone());
+                                let (response, tick) = self.row(ui, entry, is_open);
+                                let mods = ui.input(|i| i.modifiers);
+                                if tick.clicked() {
+                                    self.choose(&entry.path, true, mods.shift, &shown);
+                                } else if response.clicked() {
+                                    self.choose(&entry.path, mods.command, mods.shift, &shown);
                                 }
-                                if response.double_clicked() {
+                                // The menu is for all the chosen ones if it opens on one of them.
+                                if response.secondary_clicked()
+                                    && !self.picked.contains(&entry.path)
+                                {
+                                    self.choose(&entry.path, false, false, &shown);
+                                }
+                                if response.double_clicked() && !mods.command && !mods.shift {
                                     out.push(HomeOut::Open(entry.path.clone()));
                                 }
-                                response.context_menu(|ui| {
-                                    if ui.button(tr(i18n::OPEN)).clicked() {
-                                        out.push(HomeOut::Open(entry.path.clone()));
-                                        ui.close();
+                                let several = chosen.len() > 1 && self.picked.contains(&entry.path);
+                                let targets = || {
+                                    if several { chosen.clone() } else { vec![entry] }
+                                };
+                                controls::context_menu(&response, |ui| {
+                                    if several {
+                                        ui.label(
+                                            RichText::new(i18n::count(
+                                                chosen.len(),
+                                                i18n::REPOSITORY_ONE,
+                                                i18n::REPOSITORY_MANY,
+                                            ))
+                                            .small()
+                                            .color(p.muted),
+                                        );
+                                    }
+                                    let mut item = |ui: &mut Ui, text: &str, t: Task| {
+                                        if ui.button(text).clicked() {
+                                            task = Some((t, targets()));
+                                            ui.close();
+                                        }
+                                    };
+                                    item(ui, tr(i18n::OPEN), Task::Open);
+                                    ui.add_enabled_ui(self.batch.is_none(), |ui| {
+                                        item(ui, tr(i18n::FETCH), Task::Fetch);
+                                        item(ui, tr(i18n::PULL), Task::Pull);
+                                    });
+                                    ui.separator();
+                                    if several {
+                                        item(ui, tr(i18n::MOVE_TO_FOLDER), Task::Move);
+                                        item(ui, tr(i18n::REMOVE_FROM_LIST), Task::Remove);
+                                        return;
                                     }
                                     if ui.button(tr(i18n::SHOW_IN_EXPLORER)).clicked() {
                                         if let Err(e) = system::open_folder(&entry.path) {
@@ -507,124 +962,151 @@ impl Home {
                                     }
                                     ui.separator();
                                     if ui.button(tr(i18n::RENAME)).clicked() {
-                                        self.editing =
-                                            Some((entry.path.clone(), entry.name.clone(), false));
+                                        self.editing = Some((
+                                            vec![entry.path.clone()],
+                                            entry.name.clone(),
+                                            false,
+                                        ));
                                         ui.close();
                                     }
-                                    if ui.button(tr(i18n::MOVE_TO_FOLDER)).clicked() {
-                                        self.editing =
-                                            Some((entry.path.clone(), entry.folder.clone(), true));
-                                        ui.close();
-                                    }
-                                    if ui.button(tr(i18n::REMOVE_FROM_LIST)).clicked() {
-                                        self.removing = Some(entry.path.clone());
-                                        ui.close();
-                                    }
+                                    let mut item = |ui: &mut Ui, text: &str, t: Task| {
+                                        if ui.button(text).clicked() {
+                                            task = Some((t, targets()));
+                                            ui.close();
+                                        }
+                                    };
+                                    item(ui, tr(i18n::MOVE_TO_FOLDER), Task::Move);
+                                    item(ui, tr(i18n::REMOVE_FROM_LIST), Task::Remove);
                                 });
                             }
                         }
                     });
+                if let Some((task, repos)) = task {
+                    self.start(task, repos, git, cx, &mut out);
+                }
             });
         self.dialogs(ui.ctx(), settings, git, runtime, waker, &mut out);
         out
     }
 
-    fn row(&self, ui: &mut Ui, entry: &RepoEntry, is_open: bool) -> egui::Response {
+    /// A repository of the list: the whole row and the box that chooses it.
+    fn row(
+        &self,
+        ui: &mut Ui,
+        entry: &RepoEntry,
+        is_open: bool,
+    ) -> (egui::Response, egui::Response) {
         let p = palette(ui);
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name));
+        let selected = self.picked.contains(&entry.path);
+        // Easier to hit than what is painted: the whole left end of the row.
+        let left = Rect::from_min_size(rect.min, vec2(42.0, rect.height()));
+        let tick = ui.interact(left, response.id.with("tick"), Sense::click());
+        tick.widget_info(|| {
+            let label = format!("{} {}", tr(i18n::SELECT), entry.name);
+            egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, label)
+        });
+        let over = response.hovered() || tick.hovered();
+        let hot = ui.ctx().animate_bool_with_time(response.id, over, 0.1);
+        let ticked = ui.ctx().animate_bool_with_time(tick.id, selected, 0.1);
         let painter = ui.painter();
-        let selected = self.selected.as_ref() == Some(&entry.path);
-        if selected {
-            painter.rect_filled(rect, 8.0, p.selection);
-        } else if response.hovered() {
-            painter.rect_filled(rect, 8.0, p.raised);
-        }
-        icons::paint(
-            painter,
-            Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(22.0, 22.0)),
-            &icons::REPO,
-            if is_open { p.accent_ink } else { p.muted },
+        let (fill, border) = if selected {
+            (p.selection, p.accent.gamma_multiply(0.7))
+        } else {
+            (p.panel.lerp_to_gamma(p.raised, hot), p.line)
+        };
+        painter.rect(
+            rect,
+            theme::RADIUS_CARD,
+            fill,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
         );
-        let summary = self.summaries.get(&entry.path);
-        let x = rect.left() + 46.0;
-        let width = rect.width() - 300.0;
-        let name = painter.layout_job(line_job(
-            &entry.name,
-            egui::FontId::new(14.5, egui::FontFamily::Proportional),
-            p.ink,
-            width,
-        ));
-        painter.galley(pos2(x, rect.top() + 8.0), name, p.ink);
+        let tick_at =
+            Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(16.0, 16.0));
+        controls::paint_check(painter, tick_at, ticked, tick.hovered(), p);
+        if tick.has_focus() {
+            painter.rect_stroke(
+                tick_at.expand(3.0),
+                6.0,
+                egui::Stroke::new(1.5, p.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
+        // A tile in a colour of its own, so each repository is found at a glance.
+        let tint = controls::name_color(&entry.name, p);
+        let tile =
+            Rect::from_center_size(pos2(rect.left() + 62.0, rect.center().y), vec2(36.0, 36.0));
+        painter.rect_filled(tile, 9.0, tint.gamma_multiply(0.16));
+        icons::paint(painter, tile.shrink(8.5), &icons::REPO, tint);
+        if is_open {
+            painter.circle(
+                tile.right_top() + vec2(-2.0, 2.0),
+                4.5,
+                p.accent,
+                egui::Stroke::new(2.0, fill),
+            );
+        }
+
+        // The state on the right, first: the name takes what it leaves.
+        let y = rect.center().y;
+        let mut right = rect.right() - 16.0;
+        if let Some(s) = self.summaries.get(&entry.path) {
+            let mut pill = |text: &str, color: egui::Color32| {
+                let fill = color.gamma_multiply(0.16);
+                right = controls::paint_pill(painter, pos2(right, y), text, color, fill) - 6.0;
+            };
+            if s.missing {
+                pill(tr(i18n::MISSING), p.error);
+            } else {
+                if s.changes > 0 {
+                    let text = i18n::count(s.changes, i18n::CHANGE_ONE, i18n::CHANGE_MANY);
+                    pill(&text, p.accent_ink);
+                }
+                if s.ahead > 0 || s.behind > 0 {
+                    pill(&format!("↑{} ↓{}", s.ahead, s.behind), p.key);
+                }
+                if let Some(branch) = &s.branch {
+                    pill(branch, p.muted);
+                    right -= 12.0;
+                    icons::paint(
+                        painter,
+                        Rect::from_center_size(pos2(right + 4.0, y), vec2(14.0, 14.0)),
+                        &icons::BRANCH,
+                        p.muted,
+                    );
+                    right -= 8.0;
+                }
+            }
+        }
+        let x = tile.right() + 14.0;
+        let width = (right - x - 12.0).max(40.0);
+        let name = painter.layout_job(line_job(&entry.name, theme::semibold(14.5), p.ink, width));
         let path = painter.layout_job(line_job(
             &entry.path.display().to_string(),
             theme::small(),
             p.muted,
             width,
         ));
-        painter.galley(pos2(x, rect.top() + 28.0), path, p.muted);
-        let mut right = rect.right() - 14.0;
-        let y = rect.center().y;
-        if let Some(s) = summary {
-            if s.missing {
-                painter.text(
-                    pos2(right, y),
-                    Align2::RIGHT_CENTER,
-                    tr(i18n::MISSING),
-                    theme::small(),
-                    p.error,
-                );
-                return response;
-            }
-            if s.changes > 0 {
-                let text = format!(
-                    "● {}",
-                    i18n::count(s.changes, i18n::CHANGE_ONE, i18n::CHANGE_MANY)
-                );
-                let galley = painter.layout_no_wrap(text, theme::small(), p.accent_ink);
-                right -= galley.size().x;
-                painter.galley(pos2(right, y - galley.size().y / 2.0), galley, p.accent_ink);
-                right -= 14.0;
-            }
-            if s.ahead > 0 || s.behind > 0 {
-                let text = format!("↑{} ↓{}", s.ahead, s.behind);
-                let galley = painter.layout_no_wrap(text, theme::small(), p.muted);
-                right -= galley.size().x;
-                painter.galley(pos2(right, y - galley.size().y / 2.0), galley, p.muted);
-                right -= 14.0;
-            }
-            if let Some(branch) = &s.branch {
-                let galley = painter.layout_no_wrap(branch.clone(), theme::small(), p.ink);
-                let w = galley.size().x + 12.0;
-                let badge = Rect::from_min_size(pos2(right - w, y - 10.0), vec2(w, 20.0));
-                painter.rect_filled(badge, 5.0, p.raised);
-                painter.galley(
-                    badge.min + vec2(6.0, 10.0 - galley.size().y / 2.0),
-                    galley,
-                    p.ink,
-                );
-                icons::paint(
-                    painter,
-                    Rect::from_center_size(pos2(badge.left() - 10.0, y), vec2(14.0, 14.0)),
-                    &icons::BRANCH,
-                    p.muted,
-                );
-            }
-        }
-        response
+        let top = y - (name.size().y + path.size().y + 1.0) / 2.0;
+        let path_y = top + name.size().y + 1.0;
+        painter.galley(pos2(x, top), name, p.ink);
+        painter.galley(pos2(x, path_y), path, p.muted);
+        (response, tick)
     }
 
     /// Asks for a repository's name, the one shown in the list and in its tab (also from the
     /// tab's menu, so it works on any screen).
     pub fn rename(&mut self, path: PathBuf, name: String) {
-        self.editing = Some((path, name, false));
+        self.editing = Some((vec![path], name, false));
     }
 
     /// The dialog to rename a repository or move it to a group. The shell shows it on every
     /// screen, since a tab can open it too.
     pub fn edit_dialog(&mut self, ctx: &egui::Context) -> Option<HomeOut> {
-        let (path, value, folder) = self.editing.as_mut()?;
+        let (paths, value, folder) = self.editing.as_mut()?;
         let mut close = false;
         let mut save = false;
         let title = if *folder {
@@ -649,7 +1131,13 @@ impl Home {
             if !*folder {
                 ui.add_space(4.0);
                 ui.label(RichText::new(tr(i18n::RENAME_HINT)).small().weak());
-                ui.label(RichText::new(path.display().to_string()).small().weak());
+                for path in paths.iter() {
+                    ui.label(RichText::new(path.display().to_string()).small().weak());
+                }
+            } else if paths.len() > 1 {
+                ui.add_space(4.0);
+                let count = i18n::count(paths.len(), i18n::REPOSITORY_ONE, i18n::REPOSITORY_MANY);
+                ui.label(RichText::new(count).small().weak());
             }
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -661,14 +1149,15 @@ impl Home {
                 }
             });
         });
-        let out = save.then(|| {
+        let mut out = None;
+        if save {
             let value = value.trim().to_owned();
-            if *folder {
-                HomeOut::SetFolder(path.clone(), value)
+            out = if *folder {
+                Some(HomeOut::SetFolder(paths.clone(), value))
             } else {
-                HomeOut::Rename(path.clone(), value)
-            }
-        });
+                paths.first().map(|p| HomeOut::Rename(p.clone(), value))
+            };
+        }
         if save || close || modal.should_close() {
             self.editing = None;
         }
@@ -691,121 +1180,132 @@ impl Home {
             let mut start = false;
             let modal = dialog(ctx, "clone").show(ctx, |ui| {
                 ui.set_width(560.0);
-                let p = palette(ui);
-                ui.heading(tr(i18n::CLONE_REPO));
-                ui.add_space(10.0);
-                let running = form.running.is_some();
-                ui.add_enabled_ui(!running, |ui| {
-                    ui.label(RichText::new(tr(i18n::SOURCE_URL)).small().color(p.muted));
-                    let url = ui.add(
-                        TextEdit::singleline(&mut form.url)
-                            .hint_text("https://github.com/owner/repo.git")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if form.url.is_empty() && !running {
-                        url.request_focus();
-                    }
-                    if url.changed() && !form.name_edited {
-                        form.name = ops::name_from_url(&form.url);
-                    }
-                    if !form.url.trim().is_empty() && !ops::valid_url(&form.url) {
-                        ui.label(RichText::new(tr(i18n::INVALID_URL)).small().color(p.error));
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(tr(i18n::DESTINATION)).small().color(p.muted));
-                    ui.horizontal(|ui| {
-                        ui.add(TextEdit::singleline(&mut form.parent).desired_width(400.0));
-                        if ui.button(tr(i18n::BROWSE)).clicked() {
-                            pick_parent = true;
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(tr(i18n::NAME)).small().color(p.muted));
-                    if ui
-                        .add(TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY))
-                        .changed()
-                    {
-                        form.name_edited = true;
-                    }
-                    let dest = PathBuf::from(form.parent.trim()).join(form.name.trim());
-                    let occupied = dest.exists()
-                        && std::fs::read_dir(&dest).is_ok_and(|mut d| d.next().is_some());
-                    if occupied && !form.name.trim().is_empty() {
-                        ui.label(
-                            RichText::new(tr(i18n::DESTINATION_NOT_EMPTY))
-                                .small()
-                                .color(p.error),
+                theme::dialog_scroll(ctx, 70.0).show(ui, |ui| {
+                    let p = palette(ui);
+                    ui.heading(tr(i18n::CLONE_REPO));
+                    ui.add_space(10.0);
+                    let running = form.running.is_some();
+                    ui.add_enabled_ui(!running, |ui| {
+                        ui.label(RichText::new(tr(i18n::SOURCE_URL)).small().color(p.muted));
+                        let url = ui.add(
+                            TextEdit::singleline(&mut form.url)
+                                .hint_text("https://github.com/owner/repo.git")
+                                .desired_width(f32::INFINITY),
                         );
-                    }
-                    ui.add_space(6.0);
-                    ui.collapsing(tr(i18n::ADVANCED), |ui| {
+                        if form.url.is_empty() && !running {
+                            url.request_focus();
+                        }
+                        if url.changed() && !form.name_edited {
+                            form.name = ops::name_from_url(&form.url);
+                        }
+                        if !form.url.trim().is_empty() && !ops::valid_url(&form.url) {
+                            ui.label(RichText::new(tr(i18n::INVALID_URL)).small().color(p.error));
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr(i18n::DESTINATION)).small().color(p.muted));
                         ui.horizontal(|ui| {
-                            ui.label(tr(i18n::BRANCH));
-                            ui.add(
-                                TextEdit::singleline(&mut form.branch)
-                                    .hint_text(tr(i18n::DEFAULT_BRANCH))
-                                    .desired_width(180.0),
+                            ui.add(TextEdit::singleline(&mut form.parent).desired_width(400.0));
+                            if ui.button(tr(i18n::BROWSE)).clicked() {
+                                pick_parent = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr(i18n::NAME)).small().color(p.muted));
+                        if ui
+                            .add(TextEdit::singleline(&mut form.name).desired_width(f32::INFINITY))
+                            .changed()
+                        {
+                            form.name_edited = true;
+                        }
+                        let dest = PathBuf::from(form.parent.trim()).join(form.name.trim());
+                        let occupied = dest.exists()
+                            && std::fs::read_dir(&dest).is_ok_and(|mut d| d.next().is_some());
+                        if occupied && !form.name.trim().is_empty() {
+                            ui.label(
+                                RichText::new(tr(i18n::DESTINATION_NOT_EMPTY))
+                                    .small()
+                                    .color(p.error),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.collapsing(tr(i18n::ADVANCED), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(tr(i18n::BRANCH));
+                                ui.add(
+                                    TextEdit::singleline(&mut form.branch)
+                                        .hint_text(tr(i18n::DEFAULT_BRANCH))
+                                        .desired_width(180.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(tr(i18n::DEPTH));
+                                ui.add(egui::DragValue::new(&mut form.depth).range(0..=100_000));
+                                ui.label(
+                                    RichText::new(tr(i18n::DEPTH_HELP)).small().color(p.muted),
+                                );
+                            });
+                            controls::check(
+                                ui,
+                                &mut form.recursive,
+                                tr(i18n::RECURSIVE_SUBMODULES),
                             );
                         });
+                        let ready = ops::valid_url(&form.url)
+                            && !form.name.trim().is_empty()
+                            && !form.parent.trim().is_empty()
+                            && !occupied;
+                        ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            ui.label(tr(i18n::DEPTH));
-                            ui.add(egui::DragValue::new(&mut form.depth).range(0..=100_000));
-                            ui.label(RichText::new(tr(i18n::DEPTH_HELP)).small().color(p.muted));
-                        });
-                        ui.checkbox(&mut form.recursive, tr(i18n::RECURSIVE_SUBMODULES));
-                    });
-                    let ready = ops::valid_url(&form.url)
-                        && !form.name.trim().is_empty()
-                        && !form.parent.trim().is_empty()
-                        && !occupied;
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    ready && !running,
-                                    theme::primary_button(ui, tr(i18n::CLONE)),
-                                )
-                                .clicked()
-                                || (ready && !running && theme::enter_submits(ui))
-                            {
-                                start = true;
-                            }
-                            if !running && ui.button(tr(i18n::CANCEL)).clicked() {
-                                close = true;
-                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        ready && !running,
+                                        theme::primary_button(ui, tr(i18n::CLONE)),
+                                    )
+                                    .clicked()
+                                    || (ready && !running && theme::enter_submits(ui))
+                                {
+                                    start = true;
+                                }
+                                if !running && ui.button(tr(i18n::CANCEL)).clicked() {
+                                    close = true;
+                                }
+                            });
                         });
                     });
+                    if let Some(running) = &form.running {
+                        ui.add_space(8.0);
+                        let (fraction, text) = match &running.last {
+                            Some(p) => (p.fraction, format!("{} {}", p.phase, p.detail)),
+                            None => (None, tr(i18n::STARTING).to_owned()),
+                        };
+                        let bar = match fraction {
+                            Some(f) => ProgressBar::new(f).show_percentage(),
+                            None => ProgressBar::new(0.0).animate(true),
+                        };
+                        ui.add(bar.text(text));
+                        if ui.button(tr(i18n::CANCEL)).clicked() {
+                            running.cancel.cancel();
+                        }
+                    }
+                    if let Some(error) = &form.error {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(tr(i18n::CLONE_FAILED)).color(p.error));
+                        let mut text = error.as_str();
+                        ui.add(
+                            TextEdit::multiline(&mut text)
+                                .font(theme::mono())
+                                .desired_rows(4)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if ui
+                            .add(controls::small_button(tr(i18n::COPY_ERROR)))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(error.clone());
+                        }
+                    }
                 });
-                if let Some(running) = &form.running {
-                    ui.add_space(8.0);
-                    let (fraction, text) = match &running.last {
-                        Some(p) => (p.fraction, format!("{} {}", p.phase, p.detail)),
-                        None => (None, tr(i18n::STARTING).to_owned()),
-                    };
-                    let bar = match fraction {
-                        Some(f) => ProgressBar::new(f).show_percentage(),
-                        None => ProgressBar::new(0.0).animate(true),
-                    };
-                    ui.add(bar.text(text));
-                    if ui.button(tr(i18n::CANCEL)).clicked() {
-                        running.cancel.cancel();
-                    }
-                }
-                if let Some(error) = &form.error {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(tr(i18n::CLONE_FAILED)).color(p.error));
-                    let mut text = error.as_str();
-                    ui.add(
-                        TextEdit::multiline(&mut text)
-                            .font(theme::mono())
-                            .desired_rows(4)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if ui.small_button(tr(i18n::COPY_ERROR)).clicked() {
-                        ui.ctx().copy_text(error.clone());
-                    }
-                }
             });
             if start {
                 let dest = PathBuf::from(form.parent.trim()).join(form.name.trim());
@@ -951,7 +1451,7 @@ impl Home {
                 }
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (path, chosen) in found.iter_mut() {
-                        ui.checkbox(chosen, path.display().to_string());
+                        controls::check(ui, chosen, path.display().to_string());
                     }
                 });
                 ui.add_space(10.0);
@@ -979,25 +1479,37 @@ impl Home {
             }
         }
 
-        if let Some(path) = &self.removing {
+        if let Some(paths) = &self.removing {
             let mut close = false;
             let modal = dialog(ctx, "remove-repo").show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.heading(tr(i18n::REMOVE_FROM_LIST));
                 ui.add_space(6.0);
-                ui.label(tr(i18n::REMOVE_FROM_LIST_BODY));
-                ui.label(
-                    RichText::new(path.display().to_string())
-                        .small()
-                        .color(palette(ui).muted),
-                );
+                if paths.len() > 1 {
+                    let count =
+                        i18n::count(paths.len(), i18n::REPOSITORY_ONE, i18n::REPOSITORY_MANY);
+                    ui.label(RichText::new(count).font(theme::semibold(13.5)));
+                    ui.label(tr(i18n::REMOVE_REPOS_BODY));
+                } else {
+                    ui.label(tr(i18n::REMOVE_FROM_LIST_BODY));
+                }
+                ui.add_space(4.0);
+                ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for path in paths {
+                        ui.label(
+                            RichText::new(path.display().to_string())
+                                .small()
+                                .color(palette(ui).muted),
+                        );
+                    }
+                });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(theme::primary_button(ui, tr(i18n::REMOVE)))
                         .clicked()
                     {
-                        out.push(HomeOut::Remove(path.clone()));
+                        out.push(HomeOut::Remove(paths.clone()));
                         close = true;
                     }
                     if ui.button(tr(i18n::CANCEL)).clicked() {

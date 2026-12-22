@@ -12,6 +12,8 @@ use crate::hosting::{self, RemoteRepo};
 use crate::i18n::{self, tr};
 use crate::integrations::Services;
 use crate::theme::{self, dialog, palette, primary_button};
+use crate::widgets::controls::{self, Choice, Select};
+use crate::widgets::icons;
 
 type Pending<T> = Option<oneshot::Receiver<Result<T, String>>>;
 
@@ -39,8 +41,10 @@ fn take<T>(pending: &mut Pending<T>) -> Option<Result<T, String>> {
 fn repo_row(ui: &mut Ui, repo: &RemoteRepo, url: &str, out: &mut Vec<RemoteOut>) {
     let p = palette(ui);
     let frame = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS));
+        .fill(p.panel)
+        .stroke(egui::Stroke::new(1.0, p.line))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(theme::RADIUS_CARD);
     let response = ui
         .scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
             frame.show(ui, |ui| {
@@ -51,12 +55,15 @@ fn repo_row(ui: &mut Ui, repo: &RemoteRepo, url: &str, out: &mut Vec<RemoteOut>)
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&repo.full_name).strong());
-                            let visibility = if repo.private {
-                                tr(i18n::PRIVATE)
+                            ui.label(RichText::new(&repo.full_name).font(theme::semibold(14.0)));
+                            let (icon, visibility) = if repo.private {
+                                (&icons::LOCK, tr(i18n::PRIVATE))
                             } else {
-                                tr(i18n::PUBLIC)
+                                (&icons::GLOBE, tr(i18n::PUBLIC))
                             };
+                            let (at, _) =
+                                ui.allocate_exact_size(egui::vec2(13.0, 13.0), Sense::hover());
+                            icons::paint(ui.painter(), at, icon, p.muted);
                             ui.label(RichText::new(visibility).small().color(p.muted));
                         });
                         if !repo.description.is_empty() {
@@ -81,7 +88,7 @@ fn repo_row(ui: &mut Ui, repo: &RemoteRepo, url: &str, out: &mut Vec<RemoteOut>)
     if response.double_clicked() {
         out.push(RemoteOut::Clone(url.to_owned()));
     }
-    response.context_menu(|ui| {
+    controls::context_menu(&response, |ui| {
         if ui.button(tr(i18n::CLONE)).clicked() {
             out.push(RemoteOut::Clone(url.to_owned()));
             ui.close();
@@ -208,26 +215,19 @@ impl RemoteRepos {
                 .find(|a| a.secret_key() == key)
                 .map(|a| a.label())
                 .unwrap_or_default();
-            egui::ComboBox::from_id_salt("remote-account")
-                .selected_text(label)
+            let choices: Vec<_> = settings
+                .accounts
+                .iter()
+                .map(|a| Choice::new(Some(a.secret_key()), a.label()).icon(&icons::USER))
+                .collect();
+            let changed = Select::new(ui, "remote-account", label)
+                .icon(&icons::USER)
                 .width(280.0)
-                .show_ui(ui, |ui| {
-                    for account in &settings.accounts {
-                        let k = account.secret_key();
-                        if ui
-                            .selectable_label(self.account.as_ref() == Some(&k), account.label())
-                            .clicked()
-                        {
-                            self.account = Some(k);
-                            self.error = None;
-                        }
-                    }
-                });
-            ui.add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text(tr(i18n::SEARCH_REPOSITORIES))
-                    .desired_width(220.0),
-            );
+                .show(ui, &mut self.account, &choices);
+            if changed {
+                self.error = None;
+            }
+            controls::search_field(ui, &mut self.filter, tr(i18n::SEARCH_REPOSITORIES), 260.0);
             if ui.button(tr(i18n::REFRESH)).clicked() && self.loading.is_none() {
                 self.load(sv, settings, &key);
             }
@@ -235,7 +235,9 @@ impl RemoteRepos {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(tr(i18n::CREATE_REMOTE_REPO)).clicked() {
+                if controls::icon_text_button(ui, &icons::PLUS, tr(i18n::CREATE_REMOTE_REPO), false)
+                    .clicked()
+                {
                     self.create = Some(CreateForm {
                         name: String::new(),
                         description: String::new(),
@@ -298,8 +300,12 @@ impl RemoteRepos {
             ui.add(TextEdit::singleline(&mut form.description).desired_width(f32::INFINITY));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.private, true, tr(i18n::PRIVATE));
-                ui.selectable_value(&mut form.private, false, tr(i18n::PUBLIC));
+                controls::segmented(
+                    ui,
+                    "visibility",
+                    &mut form.private,
+                    &[(true, tr(i18n::PRIVATE)), (false, tr(i18n::PUBLIC))],
+                );
             });
             if let Some(error) = &form.error {
                 ui.add_space(6.0);
@@ -369,6 +375,7 @@ mod tests {
         // Every event is a step of its own: a short one keeps two clicks within a double click.
         Harness::builder().with_step_dt(1.0 / 60.0).build_ui_state(
             move |ui, out: &mut Vec<RemoteOut>| {
+                theme::install(ui.ctx());
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| repo_row(ui, &repo, &repo.https_url, out));

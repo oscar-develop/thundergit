@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Align, Align2, CursorIcon, Key, Layout, Modifiers, Panel, Pos2, Rect, RichText, Sense,
-    Stroke, TextEdit, Ui, UiBuilder, pos2, vec2,
+    self, Align, Align2, CursorIcon, Key, Layout, Modifiers, Panel, Rect, RichText, Sense, Stroke,
+    TextEdit, Ui, UiBuilder, pos2, vec2,
 };
 use thundergit_core::link::{RequestId, UiLink};
 use thundergit_git::diff::{DiffOptions, DiffTarget};
@@ -19,10 +19,11 @@ use super::history::paint_kind;
 use super::{Action, Data, RepoCx};
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 use crate::widgets::icons;
 use crate::widgets::list::{ListSpec, ListState, line_job};
 
-const ROW: f32 = 22.0;
+const ROW: f32 = 26.0;
 /// Git's advice for the first line of a message.
 const SUMMARY_LIMIT: usize = 72;
 
@@ -291,7 +292,7 @@ impl FileStatus {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
+                    .inner_margin(egui::Margin::symmetric(12, 10)),
             )
             .show(ui, |ui| self.commit_area(ui, data, cx, link, acts));
 
@@ -306,18 +307,15 @@ impl FileStatus {
             .size_range(220.0..=(width - 240.0).max(220.0))
             .frame(egui::Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(tr(i18n::FILES)).small().color(p.muted));
+                controls::view_bar(ui, |ui| {
+                    ui.label(RichText::new(tr(i18n::FILES)).font(theme::semibold(13.5)));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if cx.settings.file_tree {
-                            tr(i18n::FLAT_LIST)
-                        } else {
-                            tr(i18n::TREE_VIEW)
-                        };
-                        if ui.small_button(label).clicked() {
-                            cx.settings.file_tree = !cx.settings.file_tree;
-                        }
+                        controls::segmented(
+                            ui,
+                            "file-tree",
+                            &mut cx.settings.file_tree,
+                            &[(false, tr(i18n::FLAT_LIST)), (true, tr(i18n::TREE_VIEW))],
+                        );
                     });
                 });
                 // Staged above, unstaged below, and a bar between them that stays where the user
@@ -416,17 +414,19 @@ impl FileStatus {
             .filter(|r| matches!(r, Row::File { .. }))
             .count();
         // Header: the title, how many, and everything at once.
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
+            ui.add_space(10.0);
             let (title, button, op) = match side {
                 Side::Staged => (i18n::STAGED_FILES, i18n::UNSTAGE_ALL, Op::UnstageAll),
                 Side::Unstaged => (i18n::UNSTAGED_FILES, i18n::STAGE_ALL, Op::StageAll),
             };
-            ui.label(RichText::new(tr(title)).strong());
+            ui.label(RichText::new(tr(title)).font(theme::semibold(13.0)));
             ui.label(RichText::new(i18n::number(files)).small().color(p.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(10.0);
                 if ui
-                    .add_enabled(files > 0, egui::Button::new(tr(button)).small())
+                    .add_enabled(files > 0, controls::small_button(tr(button)))
                     .clicked()
                 {
                     acts.push(Action::Run(op));
@@ -473,6 +473,7 @@ impl FileStatus {
             });
             return;
         }
+        let pointer = ui.input(|i| i.pointer.hover_pos());
         let spec = ListSpec::fill(ui, ROW, rows.len());
         let collapsed = &self.collapsed;
         let prefix = if side == Side::Staged { "s:" } else { "u:" };
@@ -485,7 +486,7 @@ impl FileStatus {
                 let y = r.center().y;
                 match &rows[row] {
                     Row::Folder { path, name, depth } => {
-                        let x = r.left() + 8.0 + *depth as f32 * 14.0;
+                        let x = r.left() + 12.0 + *depth as f32 * 14.0;
                         let icon = if collapsed.contains(&format!("{prefix}{path}")) {
                             &icons::CHEVRON_RIGHT
                         } else {
@@ -513,8 +514,15 @@ impl FileStatus {
                     }
                     Row::File { entry, depth } => {
                         let e = &entries[*entry];
-                        let x = r.left() + 6.0 + *depth as f32 * 14.0;
-                        paint_check(painter, pos2(x + 8.0, y), side == Side::Staged, p);
+                        let x = r.left() + 12.0 + *depth as f32 * 14.0;
+                        let hovered = pointer.is_some_and(|at| r.contains(at) && at.x < x + 18.0);
+                        controls::paint_check(
+                            painter,
+                            Rect::from_center_size(pos2(x + 8.0, y), vec2(15.0, 15.0)),
+                            if side == Side::Staged { 1.0 } else { 0.0 },
+                            hovered,
+                            p,
+                        );
                         let kind = match side {
                             Side::Staged => staged_kind(e),
                             Side::Unstaged => unstaged_kind(e),
@@ -565,7 +573,7 @@ impl FileStatus {
                 }
                 Row::File { entry, depth } => {
                     let e = entries[*entry].clone();
-                    let check_x = out.viewport.rect.left() + 6.0 + *depth as f32 * 14.0 + 18.0;
+                    let check_x = out.viewport.rect.left() + 12.0 + *depth as f32 * 14.0 + 18.0;
                     if pos.x < check_x && out.response.clicked() {
                         let paths: Vec<String> =
                             if marked_before.len() > 1 && marked_before.contains(&row) {
@@ -645,7 +653,7 @@ impl FileStatus {
         } else {
             Vec::new()
         };
-        out.response.context_menu(|ui| {
+        controls::context_menu(&out.response, |ui| {
             if !several.is_empty() {
                 files_menu(ui, side, &several, acts);
             } else if let Some(e) = &menu_entry {
@@ -717,7 +725,7 @@ impl FileStatus {
                         .color(color),
                 )
                 .on_hover_text(tr(i18n::SUMMARY_HELP));
-                ui.menu_button(tr(i18n::RECENT_MESSAGES), |ui| {
+                controls::menu_button(ui, tr(i18n::RECENT_MESSAGES), |ui| {
                     if cx.messages.is_empty() {
                         ui.label(RichText::new(tr(i18n::NO_RECENT_MESSAGES)).color(p.muted));
                     }
@@ -747,7 +755,7 @@ impl FileStatus {
             editor.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         ui.horizontal(|ui| {
             let before = self.amend;
-            ui.checkbox(&mut self.amend, tr(i18n::AMEND))
+            controls::check(ui, &mut self.amend, tr(i18n::AMEND))
                 .on_hover_text(tr(i18n::AMEND_HELP));
             if self.amend
                 && !before
@@ -762,19 +770,23 @@ impl FileStatus {
                     .and_then(|i| i.upstream.clone())
                     .or_else(|| data.refs.remotes.first().map(|r| r.name.clone()))
                     .unwrap_or_default();
-                ui.checkbox(
+                controls::toggle(
+                    ui,
                     &mut cx.settings.push_after_commit,
                     tr(i18n::PUSH_IMMEDIATELY),
                 )
                 .on_hover_text(format!("git push → {push_target}"));
             }
-            ui.checkbox(&mut self.sign, tr(i18n::SIGN_COMMIT))
+            controls::check(ui, &mut self.sign, tr(i18n::SIGN_COMMIT))
                 .on_hover_text(tr(i18n::SIGN_HELP));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ready =
                     !self.message.trim().is_empty() && (staged > 0 || self.amend) && conflicts == 0;
                 let button = ui
-                    .add_enabled(ready, theme::primary_button(ui, tr(i18n::COMMIT)))
+                    .add_enabled_ui(ready, |ui| {
+                        controls::icon_text_button(ui, &icons::CHECK, tr(i18n::COMMIT), true)
+                    })
+                    .inner
                     .on_hover_text("Ctrl+Enter");
                 if !ready {
                     let why = if conflicts > 0 {
@@ -928,21 +940,6 @@ fn predict(entries: &mut [StatusEntry], op: &Op) {
     }
 }
 
-fn paint_check(painter: &egui::Painter, center: Pos2, checked: bool, p: &crate::theme::Palette) {
-    let rect = Rect::from_center_size(center, vec2(13.0, 13.0));
-    if checked {
-        painter.rect_filled(rect, 3.0, p.accent);
-        icons::paint(painter, rect.shrink(1.0), &icons::CHECK, p.on_accent);
-    } else {
-        painter.rect_stroke(
-            rect,
-            3.0,
-            Stroke::new(1.0, p.muted),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
 /// The rows of a list: files in order, or a tree with the folders that contain them.
 fn rows(
     entries: &[StatusEntry],
@@ -1088,7 +1085,7 @@ fn file_menu(ui: &mut Ui, side: Side, e: &StatusEntry, data: &Data<'_>, acts: &m
                     },
                 );
             }
-            ui.menu_button(tr(i18n::IGNORE), |ui| {
+            controls::menu_button(ui, tr(i18n::IGNORE), |ui| {
                 let name = path.rsplit('/').next().unwrap_or(&path);
                 let mut patterns = vec![format!("/{path}")];
                 if let Some((_, ext)) = name.rsplit_once('.') {

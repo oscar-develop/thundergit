@@ -17,6 +17,11 @@ use crate::i18n::{self, tr};
 use crate::integrations::{self, Accounts, Services, SshKeys};
 use crate::shell::AppCx;
 use crate::theme::{self, Palette, palette, primary_button};
+use crate::widgets::controls::{self, Choice, Select, card};
+use crate::widgets::icons;
+
+/// Width of the list of sections.
+const NAV: f32 = 190.0;
 use crate::update::{self, Checked, Install, Progress, Release};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,40 +178,52 @@ impl Preferences {
         let cx = sv.cx;
         ScrollArea::vertical()
             .id_salt("settings-page")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 Frame::new()
-                    .inner_margin(Margin::symmetric(36, 26))
+                    .inner_margin(Margin::symmetric(32, 26))
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width().min(760.0));
-                        ui.label(RichText::new(tr(i18n::SETTINGS)).size(22.0).strong());
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            for (section, name) in [
-                                (Section::General, i18n::GENERAL),
-                                (Section::Git, i18n::GIT),
-                                (Section::Accounts, i18n::ACCOUNTS),
-                                (Section::Ssh, i18n::SSH_KEYS),
-                                (Section::Actions, i18n::CUSTOM_ACTIONS),
-                                (Section::Appearance, i18n::APPEARANCE),
-                                (Section::About, i18n::ABOUT),
-                            ] {
-                                ui.selectable_value(&mut self.section, section, tr(name));
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
+                        ui.label(RichText::new(tr(i18n::SETTINGS)).font(theme::semibold(24.0)));
                         ui.add_space(16.0);
-                        match self.section {
-                            Section::General => general(ui, settings),
-                            Section::Accounts => self.accounts.ui(ui, settings, sv),
-                            Section::Ssh => self.ssh.ui(ui, settings, sv, &git.user_email),
-                            Section::Actions => integrations::custom_actions(ui, settings),
-                            Section::Git => git_section(ui, settings, git, &sv.git.exe),
-                            Section::Appearance => appearance(ui, settings),
-                            Section::About => self.about(ui, logo, cx, close_app),
-                        }
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(NAV);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                self.navigation(ui);
+                            });
+                            ui.add_space(22.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().min(720.0));
+                                match self.section {
+                                    Section::General => general(ui, settings),
+                                    Section::Accounts => self.accounts.ui(ui, settings, sv),
+                                    Section::Ssh => self.ssh.ui(ui, settings, sv, &git.user_email),
+                                    Section::Actions => integrations::custom_actions(ui, settings),
+                                    Section::Git => git_section(ui, settings, git, &sv.git.exe),
+                                    Section::Appearance => appearance(ui, settings),
+                                    Section::About => self.about(ui, logo, cx, close_app),
+                                }
+                            });
+                        });
                     });
             });
+    }
+
+    /// The sections, down the left side.
+    fn navigation(&mut self, ui: &mut Ui) {
+        for (section, icon, name) in [
+            (Section::General, &icons::SLIDERS, i18n::GENERAL),
+            (Section::Git, &icons::BRANCH, i18n::GIT),
+            (Section::Accounts, &icons::USER, i18n::ACCOUNTS),
+            (Section::Ssh, &icons::KEY, i18n::SSH_KEYS),
+            (Section::Actions, &icons::BOLT, i18n::CUSTOM_ACTIONS),
+            (Section::Appearance, &icons::SUN, i18n::APPEARANCE),
+            (Section::About, &icons::INFO, i18n::ABOUT),
+        ] {
+            if controls::nav_item(ui, icon, tr(name), self.section == section).clicked() {
+                self.section = section;
+            }
+        }
     }
 
     fn about(
@@ -224,7 +241,7 @@ impl Preferences {
             }
             ui.vertical(|ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("ThunderGit").size(22.0).strong());
+                ui.label(RichText::new("ThunderGit").font(theme::semibold(22.0)));
                 ui.label(
                     RichText::new(format!("{} {}", tr(i18n::VERSION), update::current()))
                         .color(p.muted),
@@ -233,15 +250,7 @@ impl Preferences {
             });
         });
         ui.add_space(18.0);
-        Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.line))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.updates_ui(ui, cx, close_app);
-            });
+        card(ui, |ui| self.updates_ui(ui, cx, close_app));
         ui.add_space(18.0);
         for (text, url) in [
             (tr(i18n::OPEN_GITHUB), update::REPO_URL.to_owned()),
@@ -269,7 +278,7 @@ impl Preferences {
         let p = palette(ui);
         let mut check = false;
         let mut install = None;
-        ui.label(RichText::new(tr(i18n::UPDATES)).strong());
+        ui.label(RichText::new(tr(i18n::UPDATES)).font(theme::semibold(13.5)));
         ui.add_space(6.0);
         match &self.updates {
             Updates::Idle => {
@@ -372,14 +381,15 @@ impl Preferences {
 
 fn general(ui: &mut Ui, s: &mut Settings) {
     field(ui, tr(i18n::LANGUAGE), |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut s.lang, Lang::Es, "Castellano");
-            ui.selectable_value(&mut s.lang, Lang::Ca, "Català");
-            ui.selectable_value(&mut s.lang, Lang::En, "English");
-        });
+        let languages = [
+            (Lang::Es, "Castellano"),
+            (Lang::Ca, "Català"),
+            (Lang::En, "English"),
+        ];
+        controls::segmented(ui, "language", &mut s.lang, &languages);
     });
     field(ui, tr(i18n::UPDATES), |ui| {
-        ui.checkbox(&mut s.check_updates, tr(i18n::CHECK_UPDATES));
+        controls::toggle(ui, &mut s.check_updates, tr(i18n::CHECK_UPDATES));
     });
 }
 
@@ -401,18 +411,23 @@ fn terminal_field(ui: &mut Ui, s: &mut Settings, git_exe: &std::path::Path) {
     let p = palette(ui);
     let bash = crate::system::git_bash(git_exe);
     field(ui, tr(i18n::TERMINAL), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (kind, name) in [
-                (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
-                (TerminalKind::GitBash, "Git Bash"),
-                (TerminalKind::WindowsTerminal, "Windows Terminal"),
-                (TerminalKind::PowerShell, "PowerShell"),
-                (TerminalKind::Cmd, "cmd"),
-                (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
-            ] {
-                ui.selectable_value(&mut s.terminal_kind, kind, name);
-            }
-        });
+        let kinds = [
+            (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
+            (TerminalKind::GitBash, "Git Bash"),
+            (TerminalKind::WindowsTerminal, "Windows Terminal"),
+            (TerminalKind::PowerShell, "PowerShell"),
+            (TerminalKind::Cmd, "cmd"),
+            (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
+        ];
+        let shown = kinds
+            .iter()
+            .find(|(kind, _)| *kind == s.terminal_kind)
+            .map_or("", |(_, name)| *name);
+        let choices = kinds.map(|(kind, name)| Choice::new(kind, name));
+        Select::new(ui, "terminal", shown)
+            .icon(&icons::TERMINAL)
+            .width(260.0)
+            .show(ui, &mut s.terminal_kind, &choices);
         if s.terminal_kind == TerminalKind::Custom {
             ui.add_space(4.0);
             ui.add(
@@ -496,7 +511,7 @@ fn git_section(ui: &mut Ui, s: &mut Settings, git: &mut GitPrefs, git_exe: &std:
         });
     });
     field(ui, tr(i18n::PULL), |ui| {
-        ui.checkbox(&mut s.pull_rebase, tr(i18n::PULL_REBASE));
+        controls::toggle(ui, &mut s.pull_rebase, tr(i18n::PULL_REBASE));
     });
     field(ui, tr(i18n::CLONE_FOLDER), |ui| {
         ui.add(
@@ -527,6 +542,7 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
         // under the mouse.
         let slider = Slider::new(&mut s.zoom_percent, 60..=200)
             .suffix(" %")
+            .trailing_fill(true)
             .step_by(10.0)
             .update_while_editing(false);
         let zoom = ui.add(slider);
@@ -536,12 +552,13 @@ fn appearance(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
-/// A label with its control below.
+/// A setting: a card with its name and the control below.
 fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(label).color(palette(ui).muted));
-    ui.add_space(6.0);
-    add(ui);
-    ui.add_space(20.0);
+    card(ui, |ui| {
+        ui.label(RichText::new(label).font(theme::semibold(13.5)));
+        ui.add_space(4.0);
+        add(ui);
+    });
 }
 
 /// A theme as a small picture of the window, with its name below.

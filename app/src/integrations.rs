@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke, TextEdit, Ui};
+use eframe::egui::{self, RichText, TextEdit, Ui};
 use thundergit_core::secrets::{Secret, SecretStore};
 use thundergit_core::settings::{Account, CustomAction, Protocol, Provider, Settings};
 use thundergit_git::Git;
@@ -17,6 +17,7 @@ use crate::i18n::{self, tr};
 use crate::shell::AppCx;
 use crate::ssh::{self, KeyInfo, KeyKind};
 use crate::theme::{self, palette, primary_button};
+use crate::widgets::controls::{self, card};
 
 type Pending<T> = Option<oneshot::Receiver<Result<T, String>>>;
 
@@ -41,20 +42,6 @@ pub struct Services<'a> {
     pub cx: &'a AppCx,
     pub secrets: &'a Arc<dyn SecretStore>,
     pub git: &'a Arc<Git>,
-}
-
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let p = palette(ui);
-    Frame::new()
-        .fill(p.panel)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
-    ui.add_space(8.0);
 }
 
 fn result_line(ui: &mut Ui, result: &Result<String, String>) {
@@ -149,8 +136,12 @@ impl Accounts {
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr(i18n::CLONE_WITH)).color(p.muted));
-                    ui.selectable_value(&mut account.protocol, Protocol::Https, "HTTPS");
-                    ui.selectable_value(&mut account.protocol, Protocol::Ssh, "SSH");
+                    controls::segmented(
+                        ui,
+                        ("protocol", i),
+                        &mut account.protocol,
+                        &[(Protocol::Https, "HTTPS"), (Protocol::Ssh, "SSH")],
+                    );
                 });
                 if let Some((key, result)) = &self.checked
                     && *key == account.secret_key()
@@ -201,20 +192,13 @@ impl Accounts {
                 card(ui, |ui| {
                     ui.label(RichText::new(tr(i18n::ADD_ACCOUNT)).strong());
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        for provider in Provider::ALL {
-                            if ui
-                                .selectable_label(form.provider == provider, provider.name())
-                                .clicked()
-                                && form.provider != provider
-                            {
-                                if form.host == form.provider.default_host() {
-                                    form.host = provider.default_host().into();
-                                }
-                                form.provider = provider;
-                            }
-                        }
-                    });
+                    let before = form.provider;
+                    let providers = Provider::ALL.map(|p| (p, p.name()));
+                    if controls::segmented(ui, "provider", &mut form.provider, &providers)
+                        && form.host == before.default_host()
+                    {
+                        form.host = form.provider.default_host().into();
+                    }
                     ui.add_space(6.0);
                     ui.label(RichText::new(tr(i18n::HOST)).color(p.muted));
                     ui.add(TextEdit::singleline(&mut form.host).desired_width(320.0));
@@ -237,8 +221,12 @@ impl Accounts {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr(i18n::CLONE_WITH)).color(p.muted));
-                        ui.selectable_value(&mut form.protocol, Protocol::Https, "HTTPS");
-                        ui.selectable_value(&mut form.protocol, Protocol::Ssh, "SSH");
+                        controls::segmented(
+                            ui,
+                            "new-protocol",
+                            &mut form.protocol,
+                            &[(Protocol::Https, "HTTPS"), (Protocol::Ssh, "SSH")],
+                        );
                     });
                     if let Some(error) = &form.error {
                         ui.add_space(6.0);
@@ -414,12 +402,12 @@ impl SshKeys {
                     .small()
                     .color(p.muted),
             );
-            if ui.small_button(tr(i18n::OPEN)).clicked() {
+            if ui.add(controls::small_button(tr(i18n::OPEN))).clicked() {
                 let dir = ssh::ssh_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = crate::system::open_folder(&dir);
             }
-            if ui.small_button(tr(i18n::REFRESH)).clicked() {
+            if ui.add(controls::small_button(tr(i18n::REFRESH))).clicked() {
                 self.reload(sv);
             }
         });
@@ -478,7 +466,7 @@ impl SshKeys {
                             if !used && ui.button(tr(i18n::USE_FOR_GIT)).clicked() {
                                 use_key = Some(key.private.clone());
                             }
-                            ui.menu_button(tr(i18n::TEST_CONNECTION), |ui| {
+                            controls::menu_button(ui, tr(i18n::TEST_CONNECTION), |ui| {
                                 for host in &hosts {
                                     if ui.button(host).clicked() {
                                         test = Some((host.clone(), key.private.clone()));
@@ -486,7 +474,7 @@ impl SshKeys {
                                     }
                                 }
                             });
-                            ui.menu_button(tr(i18n::ADD_TO_ACCOUNT), |ui| {
+                            controls::menu_button(ui, tr(i18n::ADD_TO_ACCOUNT), |ui| {
                                 for account in &settings.accounts {
                                     if ui.button(account.label()).clicked() {
                                         upload = Some((account.clone(), key.clone()));
@@ -549,7 +537,9 @@ impl SshKeys {
                         .color(p.muted),
                 );
                 ui.label(RichText::new(command).font(theme::mono()));
-                unset = ui.small_button(tr(i18n::USE_DEFAULT_KEYS)).clicked();
+                unset = ui
+                    .add(controls::small_button(tr(i18n::USE_DEFAULT_KEYS)))
+                    .clicked();
             });
             if unset {
                 self.set_command(sv, None);
@@ -596,11 +586,8 @@ impl SshKeys {
                 card(ui, |ui| {
                     ui.label(RichText::new(tr(i18n::GENERATE_KEY)).strong());
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        for kind in [KeyKind::Ed25519, KeyKind::Rsa] {
-                            ui.selectable_value(&mut form.kind, kind, kind.label());
-                        }
-                    });
+                    let kinds = [KeyKind::Ed25519, KeyKind::Rsa].map(|k| (k, k.label()));
+                    controls::segmented(ui, "key-kind", &mut form.kind, &kinds);
                     ui.add_space(6.0);
                     ui.label(RichText::new(tr(i18n::FILE_NAME)).color(p.muted));
                     ui.add(TextEdit::singleline(&mut form.name).desired_width(260.0));
@@ -717,7 +704,7 @@ pub fn custom_actions(ui: &mut Ui, settings: &mut Settings) {
                     ui.end_row();
                 });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut action.show_output, tr(i18n::SHOW_OUTPUT));
+                controls::toggle(ui, &mut action.show_output, tr(i18n::SHOW_OUTPUT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(tr(i18n::DELETE)).clicked() {
                         remove = Some(i);

@@ -3,6 +3,7 @@
 use eframe::egui::{
     Event, EventFilter, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Response, Sense, Ui,
     text::{LayoutJob, TextFormat, TextWrapping},
+    vec2,
 };
 
 use std::collections::BTreeSet;
@@ -135,10 +136,18 @@ impl ListState {
                 } else {
                     self.marked.contains(&row)
                 };
+                // Inset and rounded; the bar on the left tells the chosen rows from the one
+                // under the mouse also without colour.
+                let shape = rect.shrink2(vec2(3.0, 1.0));
                 if chosen {
-                    painter.rect_filled(rect, 0.0, p.selection);
+                    painter.rect_filled(shape, 6.0, p.selection);
+                    let bar = Rect::from_min_size(
+                        shape.min + vec2(0.0, 4.0),
+                        vec2(3.0, shape.height() - 8.0),
+                    );
+                    painter.rect_filled(bar, 1.5, p.accent);
                 } else if hovered == Some(row) {
-                    painter.rect_filled(rect, 0.0, p.raised);
+                    painter.rect_filled(shape, 6.0, p.raised);
                 }
             }
             draw(&painter, &viewport, row);

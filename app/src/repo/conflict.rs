@@ -11,6 +11,7 @@ use thundergit_git::{RepoCmd, RepoEvt};
 use super::Action;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 
 pub struct Editor {
     pub path: String,
@@ -75,11 +76,9 @@ impl Editor {
         link: &UiLink<RepoCmd, RepoEvt>,
         acts: &mut Vec<Action>,
     ) -> bool {
-        let p = palette(ui);
         let mut back = false;
         let resolved = self.result();
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
+        controls::view_bar(ui, |ui| {
             if ui.button(format!("← {}", tr(i18n::BACK))).clicked() {
                 back = true;
             }
@@ -124,17 +123,25 @@ impl Editor {
                 }
             });
         });
-        ui.separator();
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| self.body(ui, resolved.as_deref()));
+        back
+    }
+
+    /// The regions to choose from and the file they make.
+    fn body(&mut self, ui: &mut Ui, resolved: Option<&str>) {
+        let p = palette(ui);
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(p.error).monospace());
-            return back;
+            return;
         }
         let Some(sides) = &self.sides else {
-            return back;
+            return;
         };
         if sides.binary {
             ui.label(RichText::new(tr(i18n::BINARY_CONFLICT)).color(p.muted));
-            return back;
+            return;
         }
         let total = self.picks.len();
         let done = self
@@ -143,21 +150,23 @@ impl Editor {
             .filter(|p| **p != Pick::Unresolved)
             .count();
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
             ui.label(format!("{done}/{total} {}", tr(i18n::REGIONS_RESOLVED)));
-            if ui.small_button(tr(i18n::ALL_OURS)).clicked() {
+            if ui.add(controls::small_button(tr(i18n::ALL_OURS))).clicked() {
                 self.picks.fill(Pick::Ours);
                 self.manual = None;
             }
-            if ui.small_button(tr(i18n::ALL_THEIRS)).clicked() {
+            if ui
+                .add(controls::small_button(tr(i18n::ALL_THEIRS)))
+                .clicked()
+            {
                 self.picks.fill(Pick::Theirs);
                 self.manual = None;
             }
             if sides.base.is_some() {
-                ui.checkbox(&mut self.show_base, tr(i18n::SHOW_BASE));
+                controls::toggle(ui, &mut self.show_base, tr(i18n::SHOW_BASE));
             }
             let mut manual = self.manual.is_some();
-            if ui.checkbox(&mut manual, tr(i18n::EDIT_RESULT)).changed() {
+            if controls::toggle(ui, &mut manual, tr(i18n::EDIT_RESULT)).changed() {
                 self.manual = manual.then(|| {
                     conflict::resolve(&self.chunks, &self.picks)
                         .unwrap_or_else(|| sides.merged.clone())
@@ -198,8 +207,9 @@ impl Editor {
                             n += 1;
                             egui::Frame::new()
                                 .stroke(egui::Stroke::new(1.0, p.line))
-                                .corner_radius(6.0)
-                                .inner_margin(8.0)
+                                .fill(p.panel)
+                                .corner_radius(theme::RADIUS_CARD)
+                                .inner_margin(12.0)
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -210,29 +220,21 @@ impl Editor {
                                             ))
                                             .strong(),
                                         );
-                                        for (pick, name) in [
-                                            (Pick::Ours, i18n::USE_OURS),
-                                            (Pick::Theirs, i18n::USE_THEIRS),
-                                            (Pick::OursThenTheirs, i18n::OURS_THEN_THEIRS),
-                                            (Pick::TheirsThenOurs, i18n::THEIRS_THEN_OURS),
-                                        ] {
-                                            if ui
-                                                .selectable_label(picks[index] == pick, tr(name))
-                                                .clicked()
-                                            {
-                                                picks[index] = pick;
-                                            }
+                                        let mut ways = vec![
+                                            (Pick::Ours, tr(i18n::USE_OURS)),
+                                            (Pick::Theirs, tr(i18n::USE_THEIRS)),
+                                            (Pick::OursThenTheirs, tr(i18n::OURS_THEN_THEIRS)),
+                                            (Pick::TheirsThenOurs, tr(i18n::THEIRS_THEN_OURS)),
+                                        ];
+                                        if base.is_some() {
+                                            ways.push((Pick::Base, tr(i18n::USE_BASE)));
                                         }
-                                        if base.is_some()
-                                            && ui
-                                                .selectable_label(
-                                                    picks[index] == Pick::Base,
-                                                    tr(i18n::USE_BASE),
-                                                )
-                                                .clicked()
-                                        {
-                                            picks[index] = Pick::Base;
-                                        }
+                                        controls::segmented(
+                                            ui,
+                                            ("region", index),
+                                            &mut picks[index],
+                                            &ways,
+                                        );
                                     });
                                     let columns = if self.show_base && base.is_some() {
                                         3
@@ -284,9 +286,9 @@ impl Editor {
                             .desired_width(f32::INFINITY),
                     );
                 }
-                None => match &resolved {
+                None => match resolved {
                     Some(text) => {
-                        let mut shown = text.as_str();
+                        let mut shown = text;
                         ui.add(
                             TextEdit::multiline(&mut shown)
                                 .font(theme::mono())
@@ -298,7 +300,6 @@ impl Editor {
                     }
                 },
             });
-        back
     }
 }
 

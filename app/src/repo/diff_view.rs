@@ -20,6 +20,8 @@ use super::Action;
 use crate::highlight::{self, LineSpans, Tok};
 use crate::i18n::{self, tr};
 use crate::theme::{self, Palette, palette};
+use crate::widgets::controls;
+use crate::widgets::icons;
 use crate::widgets::scroll::VirtualScroll;
 
 const ROW: f32 = 19.0;
@@ -348,21 +350,23 @@ impl DiffView {
         self.poll(ui.ctx());
         let p = palette(ui);
         let Some(target) = self.target.clone() else {
-            centered(ui, tr(i18n::NO_FILE_SELECTED), p.muted);
+            controls::empty_state(ui, &icons::FILE, tr(i18n::NO_FILE_SELECTED), "");
             return;
         };
 
         // Toolbar: the file, the options and the actions on the lines chosen.
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
+        controls::view_bar(ui, |ui| {
             // The path takes what the buttons leave and is cut with an ellipsis: a long one
             // must never push them out of the window.
             let counts = self.diff.as_ref().map(|d| count(d));
             let room = ui.available_width() - self.buttons_width - 90.0;
             ui.scope(|ui| {
                 ui.set_max_width(room.max(40.0));
-                ui.add(egui::Label::new(RichText::new(target.path()).strong()).truncate())
-                    .on_hover_text(target.path());
+                ui.add(
+                    egui::Label::new(RichText::new(target.path()).font(theme::semibold(13.5)))
+                        .truncate(),
+                )
+                .on_hover_text(target.path());
             });
             if let Some((added, removed)) = counts {
                 ui.label(RichText::new(format!("+{added}")).color(p.ok).small());
@@ -374,22 +378,24 @@ impl DiffView {
                     context: settings.diff_context,
                     ignore_whitespace: settings.ignore_whitespace,
                 };
-                ui.menu_button(tr(i18n::DIFF_OPTIONS), |ui| {
-                    ui.checkbox(&mut settings.side_by_side, tr(i18n::SIDE_BY_SIDE));
-                    ui.checkbox(&mut options.ignore_whitespace, tr(i18n::IGNORE_WHITESPACE));
+                let button = icons::icon_button(ui, &icons::SLIDERS, tr(i18n::DIFF_OPTIONS));
+                controls::panel_of(&button, |ui| {
+                    controls::toggle(
+                        ui,
+                        &mut options.ignore_whitespace,
+                        tr(i18n::IGNORE_WHITESPACE),
+                    );
                     ui.horizontal(|ui| {
                         ui.label(tr(i18n::CONTEXT_LINES));
                         ui.add(egui::DragValue::new(&mut options.context).range(0..=50));
                     });
                 });
-                let side = if settings.side_by_side {
-                    tr(i18n::UNIFIED)
-                } else {
-                    tr(i18n::SIDE_BY_SIDE)
-                };
-                if ui.button(side).clicked() {
-                    settings.side_by_side = !settings.side_by_side;
-                }
+                controls::segmented(
+                    ui,
+                    "diff-sides",
+                    &mut settings.side_by_side,
+                    &[(false, tr(i18n::UNIFIED)), (true, tr(i18n::SIDE_BY_SIDE))],
+                );
                 if options.context != settings.diff_context
                     || options.ignore_whitespace != settings.ignore_whitespace
                 {
@@ -407,7 +413,6 @@ impl DiffView {
             });
             self.buttons_width = right.inner;
         });
-        ui.separator();
 
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(p.error).monospace());
@@ -430,7 +435,7 @@ impl DiffView {
             } else {
                 tr(i18n::NO_CHANGES)
             };
-            centered(ui, text, p.muted);
+            controls::empty_state(ui, &icons::FILE, text, "");
             return;
         }
         if diff.truncated {
@@ -507,7 +512,7 @@ impl DiffView {
     fn binary(&mut self, ui: &mut Ui, diff: &FileDiff) {
         let p = palette(ui);
         let Some(images) = &self.images else {
-            centered(ui, tr(i18n::BINARY_FILE), p.muted);
+            controls::empty_state(ui, &icons::FILE, tr(i18n::BINARY_FILE), "");
             return;
         };
         let sides = [
@@ -834,7 +839,7 @@ impl DiffView {
         let chosen = self.chosen_text(diff);
         let picked = self.picked_text(diff);
         let menu_line = self.menu_line;
-        response.context_menu(|ui| {
+        controls::context_menu(&response, |ui| {
             if let Some(text) = &chosen
                 && ui.button(tr(i18n::COPY)).clicked()
             {
@@ -918,13 +923,6 @@ fn count(diff: &FileDiff) -> (usize, usize) {
         }
     }
     (added, removed)
-}
-
-fn centered(ui: &mut Ui, text: &str, color: Color32) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.35);
-        ui.label(RichText::new(text).color(color));
-    });
 }
 
 fn rows(diff: &FileDiff, side_by_side: bool) -> Vec<Row> {

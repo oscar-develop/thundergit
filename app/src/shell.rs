@@ -443,6 +443,7 @@ impl Shell {
     }
 
     fn restore(&mut self, session: Session) {
+        self.home.folded = session.folded;
         let views = session.views.clone();
         for path in &session.tabs {
             if read::is_repo(path) {
@@ -484,6 +485,7 @@ impl Shell {
                 .map(|t| (t.path.display().to_string(), t.view.key().to_owned()))
                 .collect(),
             splits: Default::default(),
+            folded: self.home.folded.clone(),
         }
     }
 
@@ -585,6 +587,7 @@ impl Shell {
             .tabs
             .iter()
             .filter_map(|t| Some(format!("{}: {}", t.name, t.close_guard()?)))
+            .chain(self.home.close_guard().map(str::to_owned))
             .collect();
         if !reasons.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -643,8 +646,8 @@ impl Shell {
                         }
                     }
                 }
-                HomeOut::Remove(path) => {
-                    self.repos.retain(|r| r.path != path);
+                HomeOut::Remove(paths) => {
+                    self.repos.retain(|r| !paths.contains(&r.path));
                     changed = true;
                 }
                 HomeOut::Rename(path, name) => {
@@ -661,13 +664,14 @@ impl Shell {
                         changed = true;
                     }
                 }
-                HomeOut::SetFolder(path, folder) => {
-                    if let Some(entry) = self.repos.iter_mut().find(|r| r.path == path) {
-                        entry.folder = folder;
+                HomeOut::SetFolder(paths, folder) => {
+                    for entry in self.repos.iter_mut().filter(|r| paths.contains(&r.path)) {
+                        entry.folder.clone_from(&folder);
                         changed = true;
                     }
                 }
                 HomeOut::Error(error) => self.notices.error(error),
+                HomeOut::Toast(text, ok) => self.toasts.push(text, ok),
                 HomeOut::OpenAccounts => self.prefs.show_section(Section::Accounts),
             }
         }
@@ -1161,17 +1165,20 @@ impl Shell {
             ui.set_width(460.0);
             ui.heading(tr(i18n::SHORTCUTS));
             ui.add_space(8.0);
-            egui::Grid::new("shortcut-grid")
-                .num_columns(2)
-                .spacing([24.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for (keys, what) in SHORTCUTS {
-                        ui.label(RichText::new(*keys).monospace());
-                        ui.label(tr(*what));
-                        ui.end_row();
-                    }
-                });
+            // The title, the button and the margins stay in sight in a low window.
+            theme::dialog_scroll(ctx, 170.0).show(ui, |ui| {
+                egui::Grid::new("shortcut-grid")
+                    .num_columns(2)
+                    .spacing([24.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (keys, what) in SHORTCUTS {
+                            ui.label(RichText::new(*keys).monospace());
+                            ui.label(tr(*what));
+                            ui.end_row();
+                        }
+                    });
+            });
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(tr(i18n::CLOSE)).clicked() {
@@ -1756,5 +1763,151 @@ mod tests {
         shell.home_outputs(vec![HomeOut::Rename(path.clone(), String::new())]);
         let folder = path.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(tab(shell).name, folder);
+    }
+
+    /// The repository browser with these repositories, already in the list.
+    fn repo_list(dir: &Path, names: &[&str]) -> (Harness<'static, Option<Shell>>, Vec<PathBuf>) {
+        let paths: Vec<PathBuf> = names
+            .iter()
+            .map(|n| repo(&dir.join(n), &[("a.txt", "a\n")]))
+            .collect();
+        let mut h = harness(&dir.join("config"));
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.home_outputs(vec![HomeOut::Add(paths.clone(), false)]);
+        for (path, name) in paths.iter().zip(names) {
+            shell.home_outputs(vec![HomeOut::Rename(path.clone(), (*name).into())]);
+        }
+        h.run_steps(3);
+        (h, paths)
+    }
+
+    fn tick(h: &mut Harness<'_, Option<Shell>>, name: &str) {
+        h.get_by_label(&format!("{} {name}", tr(i18n::SELECT)))
+            .click();
+        h.run_steps(3);
+    }
+
+    fn listed(h: &Harness<'_, Option<Shell>>) -> Vec<String> {
+        let shell = h.state().as_ref().unwrap();
+        shell.repos.iter().map(|r| r.name.clone()).collect()
+    }
+
+    #[test]
+    fn several_repositories_are_removed_from_the_list_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = repo_list(dir.path(), &["one", "three", "two"]);
+        tick(&mut h, "one");
+        tick(&mut h, "two");
+        h.get_by_label(tr(i18n::REMOVE_FROM_LIST)).click();
+        h.run_steps(3);
+        assert_eq!(listed(&h).len(), 3, "nothing goes without confirming");
+        h.get_by_label(tr(i18n::REMOVE)).click();
+        h.run_steps(3);
+        assert_eq!(listed(&h), ["three"]);
+        assert!(paths.iter().all(|p| p.join(".git").exists()));
+    }
+
+    #[test]
+    fn repositories_hidden_by_the_filter_are_left_out_of_the_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, _paths) = repo_list(dir.path(), &["one", "three", "two"]);
+        h.get_by_label(tr(i18n::SELECT_ALL_REPOS)).click();
+        h.run_steps(3);
+        h.state_mut().as_mut().unwrap().home.filter = "three".into();
+        h.run_steps(3);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::REMOVE)).click();
+        h.run_steps(3);
+        assert_eq!(listed(&h), ["one", "two"]);
+    }
+
+    #[test]
+    fn several_repositories_are_pulled_and_the_failures_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = repo_list(dir.path(), &["alone", "copy"]);
+        // "copy" is one commit behind its remote; "alone" has none to pull from.
+        let origin = repo(
+            &dir.path().join("origin"),
+            &[("a.txt", "a\n"), ("b.txt", "b\n")],
+        );
+        let copy = &paths[1];
+        git(
+            copy,
+            &["remote", "add", "origin", &origin.display().to_string()],
+        );
+        git(copy, &["fetch", "-q", "origin"]);
+        git(copy, &["reset", "-q", "--hard", "origin/main~1"]);
+        git(copy, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        h.get_by_label(tr(i18n::SELECT_ALL_REPOS)).click();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::PULL)).click();
+        h.step();
+        assert!(h.state().as_ref().unwrap().home.close_guard().is_some());
+        settle(&mut h, |s| s.home.close_guard().is_none());
+        assert!(copy.join("b.txt").exists());
+        let title = tr(i18n::SOME_REPOS_FAILED);
+        assert!(h.query_all_by_label_contains(title).count() > 0);
+    }
+
+    #[test]
+    fn the_shortcuts_fit_in_the_smallest_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(dir.path());
+        h.set_size(vec2(820.0, 520.0));
+        h.state_mut().as_mut().unwrap().shortcuts_open = true;
+        h.run_steps(5);
+        let title = h
+            .query_all_by_label(tr(i18n::SHORTCUTS))
+            .last()
+            .unwrap()
+            .rect();
+        let close = h.get_by_label(tr(i18n::CLOSE)).rect();
+        assert!(title.top() > 0.0, "the title is cut: {title:?}");
+        assert!(close.bottom() < 520.0, "the button is cut: {close:?}");
+    }
+
+    #[test]
+    fn folders_collapse_one_by_one_or_all_and_stay_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = repo_list(dir.path(), &["one", "three", "two"]);
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.home_outputs(vec![
+            HomeOut::SetFolder(vec![paths[0].clone()], "Work".into()),
+            HomeOut::SetFolder(vec![paths[1].clone()], "Home".into()),
+        ]);
+        h.run_steps(3);
+        h.get_by_label("Work").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("one").is_none());
+        assert!(h.query_by_label("three").is_some());
+        // Kept for the next time.
+        let session = h.state().as_ref().unwrap().session();
+        assert!(session.folded.contains("Work"));
+
+        h.get_by_label(tr(i18n::FOLD_ALL)).click();
+        h.run_steps(3);
+        assert!(h.query_by_label("three").is_none());
+        // Those without a folder have nowhere to hide.
+        assert!(h.query_by_label("two").is_some());
+
+        // The filter finds what is in a collapsed folder.
+        h.state_mut().as_mut().unwrap().home.filter = "one".into();
+        h.run_steps(3);
+        assert!(h.query_by_label("one").is_some());
+        h.state_mut().as_mut().unwrap().home.filter.clear();
+        h.run_steps(3);
+
+        // The box of a collapsed folder chooses what it holds.
+        tick(&mut h, "Work");
+        h.get_by_label(tr(i18n::REMOVE_FROM_LIST)).click();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::REMOVE)).click();
+        h.run_steps(3);
+        assert_eq!(listed(&h), ["three", "two"]);
+
+        h.get_by_label(tr(i18n::UNFOLD_ALL)).click();
+        h.run_steps(3);
+        assert!(h.query_by_label("three").is_some());
     }
 }

@@ -88,6 +88,24 @@ character the interface writes has a glyph.
 
 **Settings open as a tab**, as in ThunderDB, so they can stay open next to a repository.
 
+**The controls are our own, in one module.** `widgets/controls.rs` has the drop-downs, segmented choices, switches,
+check boxes, option cards and menus every view uses, painted with egui and the palette of the theme. They report their
+role, name and state to screen readers as egui's do. A drop-down with nine choices or more has a search field.
+
+**On Windows the text uses Segoe UI**, read from the system's fonts folder and not shipped. If either of its two weights
+can't be read, and on other systems, egui's own font is used for both.
+
+**In narrow windows the toolbar shows only icons**, with the name in the tooltip, so no button is left out of the window.
+
+**Several repositories are handled from the list.** Boxes, Ctrl+click and Shift+click choose them, and the strip over the
+list opens, fetches, pulls, moves or removes them. Those hidden by the filter are never touched. Fetches and pulls run
+four at a time and one failure doesn't stop the rest; the pull is `--ff-only`, since several at once can't stop to ask
+about a merge.
+
+**Folders of the list collapse, and stay so between sessions.** While there is a filter they are all shown open, so
+nothing it finds is hidden. The box of a folder chooses everything in it, also collapsed; a range with Shift only takes
+what is on screen.
+
 ## Accounts and SSH
 
 **Accounts use a personal access token, not OAuth.** OAuth needs an application registered with each service (and one per

@@ -42,7 +42,7 @@ impl Toasts {
             return;
         }
         Area::new(Id::unique("toasts"))
-            .anchor(Align2::RIGHT_TOP, vec2(-16.0, 46.0))
+            .anchor(Align2::RIGHT_TOP, vec2(-16.0, 50.0))
             // Never in the way: clicks go through to what is underneath.
             .interactable(false)
             .show(ctx, |ui| {
@@ -58,8 +58,8 @@ impl Toasts {
                     let fade = |c: Color32| c.gamma_multiply(alpha.clamp(0.0, 1.0));
                     Frame::new()
                         .fill(fade(p.raised))
-                        .stroke(Stroke::new(1.0, fade(accent)))
-                        .corner_radius(8.0)
+                        .stroke(Stroke::new(1.0, fade(accent.gamma_multiply(0.6))))
+                        .corner_radius(crate::theme::RADIUS_CARD)
                         .inner_margin(Margin::symmetric(14, 10))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {

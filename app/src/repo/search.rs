@@ -12,6 +12,8 @@ use super::history::CommitPanel;
 use super::{Action, Data, when};
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls::{self, Choice, Select};
+use crate::widgets::icons;
 use crate::widgets::list::{ListSpec, ListState, line_job};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,22 +155,13 @@ impl Search {
         acts: &mut Vec<Action>,
     ) {
         let p = palette(ui);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            egui::ComboBox::from_id_salt("search-field")
-                .selected_text(self.field.name())
-                .show_ui(ui, |ui| {
-                    for field in Field::ALL {
-                        ui.selectable_value(&mut self.field, field, field.name());
-                    }
-                });
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.text)
-                    .hint_text(tr(i18n::SEARCH_HINT))
-                    .desired_width(320.0),
-            );
+        controls::view_bar(ui, |ui| {
+            let fields = Field::ALL.map(|field| Choice::new(field, field.name()));
+            Select::new(ui, "search-field", self.field.name()).show(ui, &mut self.field, &fields);
+            let width = (ui.available_width() - 330.0).clamp(120.0, 340.0);
+            let edit = controls::search_field(ui, &mut self.text, tr(i18n::SEARCH_HINT), width);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.checkbox(&mut self.all, tr(i18n::ALL_BRANCHES));
+            controls::toggle(ui, &mut self.all, tr(i18n::ALL_BRANCHES));
             let button = ui.add_enabled(
                 !self.text.trim().is_empty(),
                 theme::primary_button(ui, tr(i18n::SEARCH)),
@@ -218,19 +211,17 @@ impl Search {
                     ui.max_rect().top(),
                     Stroke::new(1.0, p.line),
                 );
+                ui.set_min_size(ui.available_size());
                 self.panel.ui(ui, data, settings, link, acts);
             });
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if self.rows.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(30.0);
-                    let text = if self.searched && self.done {
-                        tr(i18n::NO_RESULTS)
-                    } else {
-                        tr(i18n::SEARCH_EMPTY)
-                    };
-                    ui.label(RichText::new(text).color(p.muted));
-                });
+                let text = if self.searched && self.done {
+                    tr(i18n::NO_RESULTS)
+                } else {
+                    tr(i18n::SEARCH_EMPTY)
+                };
+                controls::empty_state(ui, &icons::SEARCH, text, "");
                 return;
             }
             commit_table(
@@ -286,7 +277,7 @@ pub fn commit_table(
                     140.0,
                 ),
                 (
-                    right - 360.0,
+                    right - 380.0,
                     when(commit.time),
                     p.muted,
                     theme::small(),
@@ -303,9 +294,10 @@ pub fn commit_table(
                 &commit.summary,
                 theme::body(),
                 p.ink,
-                (right - 370.0 - x).max(20.0),
+                (right - 390.0 - x).max(20.0),
             ));
             painter.galley(pos2(x, y - galley.size().y / 2.0), galley, p.ink);
+            controls::paint_avatar(painter, pos2(right - 242.0, y), 9.5, &commit.author, p);
             for (x, text, color, font, width) in cols {
                 let galley = painter.layout_job(line_job(&text, font, color, width));
                 painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
@@ -326,7 +318,7 @@ pub fn commit_table(
         .selected
         .and_then(|i| rows.get(i))
         .map(|c| (c.id, c.summary.clone()));
-    out.response.context_menu(|ui| {
+    controls::context_menu(&out.response, |ui| {
         let Some((id, summary)) = &selected else {
             return;
         };

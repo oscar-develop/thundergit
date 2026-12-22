@@ -18,6 +18,7 @@ use super::{Action, Data, when};
 use crate::highlight::{self, LineSpans};
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 use crate::widgets::list::{ListSpec, ListState, line_job};
 
 pub struct Blame {
@@ -101,8 +102,7 @@ impl Blame {
             }
         }
         let mut back = false;
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
+        controls::view_bar(ui, |ui| {
             if ui.button(format!("← {}", tr(i18n::BACK))).clicked() {
                 back = true;
             }
@@ -117,7 +117,6 @@ impl Blame {
                 ui.spinner();
             }
         });
-        ui.separator();
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(p.error).monospace());
             return back;
@@ -193,7 +192,7 @@ impl Blame {
             ));
         }
         let selected = selected.map(|l| (l.id, l.summary.clone()));
-        out.response.context_menu(|ui| {
+        controls::context_menu(&out.response, |ui| {
             let Some((id, summary)) = &selected else {
                 return;
             };
@@ -286,8 +285,7 @@ impl FileLog {
     ) -> bool {
         let p = palette(ui);
         let mut back = false;
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
+        controls::view_bar(ui, |ui| {
             if ui.button(format!("← {}", tr(i18n::BACK))).clicked() {
                 back = true;
             }

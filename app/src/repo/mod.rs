@@ -38,6 +38,7 @@ use tokio::sync::oneshot::{self, error::TryRecvError};
 use crate::i18n::{self, tr};
 use crate::theme::{self, dialog, palette};
 use crate::widgets::confirm::Confirm;
+use crate::widgets::controls;
 use crate::widgets::icons::{self, Icon};
 use crate::{hosting, integrations, system};
 
@@ -655,7 +656,7 @@ impl RepoTab {
             .frame(
                 Frame::new()
                     .fill(p.panel)
-                    .inner_margin(Margin::symmetric(6, 6)),
+                    .inner_margin(Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
                 let data = data!(self, cx.tools);
@@ -764,12 +765,16 @@ impl RepoTab {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let staged = self.status.staged().count();
-            let commit_label = if staged > 0 {
-                format!("{} ({staged})", tr(i18n::COMMIT))
-            } else {
-                tr(i18n::COMMIT).to_owned()
-            };
-            if tool(ui, &icons::COMMIT, &commit_label, tr(i18n::COMMIT_HELP)).clicked() {
+            let staged = u32::try_from(staged).unwrap_or(u32::MAX);
+            if tool_count(
+                ui,
+                &icons::COMMIT,
+                tr(i18n::COMMIT),
+                tr(i18n::COMMIT_HELP),
+                staged,
+            )
+            .clicked()
+            {
                 self.overlay = None;
                 self.files.focus_message = true;
                 acts.push(Action::View(View::Status));
@@ -819,7 +824,8 @@ impl RepoTab {
                 acts.push(Action::Dialog(dialogs::Dialog::tag("HEAD".into())));
             }
             separator(ui);
-            ui.menu_button(tr(i18n::ACTIONS_MENU), |ui| {
+            let menu = tool_menu(ui, &icons::BOLT, tr(i18n::ACTIONS_MENU));
+            controls::menu_of(&menu, |ui| {
                 if ui.button(tr(i18n::APPLY_PATCH)).clicked() {
                     acts.push(Action::PickPatch);
                     ui.close();
@@ -861,7 +867,8 @@ impl RepoTab {
             });
             if let Some(tools) = cx.tools {
                 if tools.flow {
-                    ui.menu_button(tr(i18n::GIT_FLOW), |ui| {
+                    let menu = tool_menu(ui, &icons::FLOW, tr(i18n::GIT_FLOW));
+                    controls::menu_of(&menu, |ui| {
                         if ui.button(tr(i18n::FLOW_INIT)).clicked() {
                             acts.push(Action::Run(Op::FlowInit));
                             ui.close();
@@ -885,7 +892,8 @@ impl RepoTab {
                     });
                 }
                 if tools.lfs {
-                    ui.menu_button("LFS", |ui| {
+                    let menu = tool_menu(ui, &icons::ARCHIVE, "LFS");
+                    controls::menu_of(&menu, |ui| {
                         if ui.button(tr(i18n::LFS_PULL)).clicked() {
                             acts.push(Action::Run(Op::LfsPull));
                             ui.close();
@@ -1030,8 +1038,7 @@ impl RepoTab {
                         if conflicts > 0 {
                             ui.label(
                                 RichText::new(format!(
-                                    "{} {}",
-                                    conflicts,
+                                    "{}: {conflicts}",
                                     tr(i18n::CONFLICTED_FILES)
                                 ))
                                 .color(p.error),
@@ -1366,9 +1373,25 @@ pub fn short(rev: &str) -> &str {
     }
 }
 
+/// Below this width of the window the toolbar shows only its icons.
+const COMPACT: f32 = 1010.0;
+
 /// A toolbar button: icon above, label below.
 fn tool(ui: &mut Ui, icon: &Icon, label: &str, help: &str) -> egui::Response {
     tool_count(ui, icon, label, help, 0)
+}
+
+/// A toolbar button that opens a menu: the same, with a small arrow next to the icon.
+fn tool_menu(ui: &mut Ui, icon: &Icon, label: &str) -> egui::Response {
+    let response = tool_count(ui, icon, label, label, 0);
+    let at = response.rect.center_top() + vec2(17.0, 17.0);
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(at, vec2(9.0, 9.0)),
+        &icons::CHEVRON_DOWN,
+        palette(ui).muted,
+    );
+    response
 }
 
 /// A toolbar button with a round badge on the top right corner of its icon when `count` is not 0:
@@ -1378,8 +1401,18 @@ fn tool_count(ui: &mut Ui, icon: &Icon, label: &str, help: &str, count: u32) -> 
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::small(), p.ink);
-    let width = galley.size().x.max(30.0) + 14.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), egui::Sense::click());
+    // In a narrow window only the icons, so that every button still fits; the name is in the
+    // tooltip.
+    let compact = ui.ctx().content_rect().width() < COMPACT;
+    let width = if compact {
+        40.0
+    } else {
+        galley.size().x.max(32.0) + 18.0
+    };
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, if compact { 34.0 } else { 48.0 }),
+        egui::Sense::click(),
+    );
     let name = if count > 0 {
         format!("{label} ({count})")
     } else {
@@ -1387,17 +1420,19 @@ fn tool_count(ui: &mut Ui, icon: &Icon, label: &str, help: &str, count: u32) -> 
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
     let enabled = ui.is_enabled();
-    if enabled && (response.hovered() || response.has_focus()) {
-        ui.painter().rect_filled(rect, 6.0, p.hover);
-    }
+    let hot = enabled && (response.hovered() || response.has_focus());
+    let t = ui.ctx().animate_bool_with_time(response.id, hot, 0.1);
+    ui.painter()
+        .rect_filled(rect, 8.0, p.hover.gamma_multiply(t));
     let color = if enabled {
         p.ink
     } else {
         p.muted.gamma_multiply(0.6)
     };
     let icon_rect =
-        egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 14.0), vec2(20.0, 20.0));
-    icons::paint(ui.painter(), icon_rect, icon, color);
+        egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 17.0), vec2(20.0, 20.0));
+    let tint = if hot { p.accent_ink } else { color };
+    icons::paint(ui.painter(), icon_rect, icon, tint);
     if count > 0 {
         let text = ui.painter().layout_no_wrap(
             crate::widgets::tabs::count_text(count),
@@ -1411,16 +1446,19 @@ fn tool_count(ui: &mut Ui, icon: &Icon, label: &str, help: &str, count: u32) -> 
             pill,
             8.0,
             p.accent,
-            egui::Stroke::new(1.5, p.bg),
+            egui::Stroke::new(1.5, p.panel),
             egui::StrokeKind::Outside,
         );
         ui.painter()
             .galley(pill.center() - text.size() / 2.0, text, p.on_accent);
     }
+    if compact {
+        return response.on_hover_text(format!("{label}: {help}"));
+    }
     ui.painter().galley(
         egui::pos2(
             rect.center().x - galley.size().x / 2.0,
-            rect.bottom() - galley.size().y - 3.0,
+            rect.bottom() - galley.size().y - 4.0,
         ),
         galley,
         color,

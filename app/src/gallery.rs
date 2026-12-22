@@ -13,12 +13,14 @@ use crate::i18n::{self, tr};
 use crate::repo::diff_view::{text_job, tok_color};
 use crate::repo::history::{ROW, paint_graph, paint_kind, paint_label};
 use crate::theme::{self, palette};
+use crate::widgets::controls::{self, Choice, Select};
 use crate::widgets::icons;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Scene {
     #[default]
     Basics,
+    Controls,
     Graph,
     Diff,
 }
@@ -26,6 +28,53 @@ enum Scene {
 #[derive(Default)]
 pub struct Gallery {
     scene: Scene,
+    controls: Controls,
+}
+
+/// The values of the sample controls.
+#[derive(Default)]
+struct Controls {
+    branch: usize,
+    segment: usize,
+    on: bool,
+    ticked: bool,
+    option: usize,
+    search: String,
+}
+
+impl Controls {
+    fn ui(&mut self, ui: &mut Ui) {
+        ui.set_width(ui.available_width().min(560.0));
+        ui.horizontal(|ui| {
+            let few = [Choice::new(0, "main"), Choice::new(1, "develop")];
+            let shown = ["main", "develop"].get(self.branch).copied().unwrap_or("…");
+            Select::new(ui, "few", shown).show(ui, &mut self.branch, &few);
+            let many: Vec<_> = (0..40)
+                .map(|i| Choice::new(i, format!("feature/{i}")).icon(&icons::BRANCH))
+                .collect();
+            Select::new(ui, "many", format!("feature/{}", self.branch))
+                .icon(&icons::BRANCH)
+                .width(220.0)
+                .show(ui, &mut self.branch, &many);
+        });
+        ui.add_space(8.0);
+        let segments = [(0, "One"), (1, "Two"), (2, "Three")];
+        controls::segmented(ui, "segments", &mut self.segment, &segments);
+        ui.add_space(8.0);
+        controls::toggle(ui, &mut self.on, "Switch");
+        controls::check(ui, &mut self.ticked, "Check box");
+        ui.add_space(8.0);
+        controls::option_card(ui, &mut self.option, 0, "Option", Some("What it does"));
+        controls::option_card(ui, &mut self.option, 1, "Another option", None);
+        ui.add_space(8.0);
+        controls::search_field(ui, &mut self.search, tr(i18n::SEARCH), 260.0);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            controls::icon_text_button(ui, &icons::CHECK, "Main", true);
+            controls::icon_text_button(ui, &icons::FOLDER, "Other", false);
+            ui.add(controls::small_button("Small"));
+        });
+    }
 }
 
 fn oid(n: u8) -> Oid {
@@ -45,26 +94,23 @@ impl Gallery {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr(i18n::GALLERY)).size(20.0).strong());
                     ui.add_space(20.0);
-                    for (scene, name) in [
-                        (Scene::Basics, "Basics"),
-                        (Scene::Graph, "Graph"),
-                        (Scene::Diff, "Diff"),
-                    ] {
-                        ui.selectable_value(&mut self.scene, scene, name);
-                    }
+                    controls::segmented(
+                        ui,
+                        "scene",
+                        &mut self.scene,
+                        &[
+                            (Scene::Basics, "Basics"),
+                            (Scene::Controls, "Controls"),
+                            (Scene::Graph, "Graph"),
+                            (Scene::Diff, "Diff"),
+                        ],
+                    );
                     ui.add_space(20.0);
-                    let before = settings.theme;
-                    ui.selectable_value(
-                        &mut settings.theme,
-                        ThemeChoice::Light,
-                        tr(i18n::THEME_LIGHT),
-                    );
-                    ui.selectable_value(
-                        &mut settings.theme,
-                        ThemeChoice::Dark,
-                        tr(i18n::THEME_DARK),
-                    );
-                    if settings.theme != before {
+                    let themes = [
+                        (ThemeChoice::Light, tr(i18n::THEME_LIGHT)),
+                        (ThemeChoice::Dark, tr(i18n::THEME_DARK)),
+                    ];
+                    if controls::segmented(ui, "theme", &mut settings.theme, &themes) {
                         theme::apply(ui.ctx(), settings.theme, settings.zoom_percent);
                     }
                 });
@@ -73,6 +119,7 @@ impl Gallery {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.scene {
                         Scene::Basics => basics(ui),
+                        Scene::Controls => self.controls.ui(ui),
                         Scene::Graph => graph(ui),
                         Scene::Diff => diff(ui),
                     });
@@ -133,7 +180,7 @@ fn basics(ui: &mut Ui) {
             kind,
             name: name.into(),
         };
-        x += paint_label(ui.painter(), pos2(x, rect.center().y), &label, p) + 6.0;
+        x = paint_label(ui.painter(), pos2(x, rect.center().y), &label, p) + 6.0;
     }
     ui.add_space(8.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());

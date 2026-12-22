@@ -17,6 +17,8 @@ use thundergit_git::{Oid, RepoCmd, RepoEvt};
 use super::{Action, Data, short};
 use crate::i18n::{self, tr};
 use crate::theme::{self, dialog, palette};
+use crate::widgets::controls::{self, Choice, Select};
+use crate::widgets::icons;
 
 #[derive(Debug)]
 pub struct PushRow {
@@ -478,7 +480,10 @@ fn form(
         ui.set_width(width);
         ui.heading(title);
         ui.add_space(10.0);
-        let ready = body(ui);
+        let ready = theme::dialog_scroll(ctx, 170.0)
+            .id_salt("form-body")
+            .show(ui, body)
+            .inner;
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -515,33 +520,36 @@ fn field(ui: &mut Ui, text: &str, value: &mut String, hint: &str) -> egui::Respo
 }
 
 fn remote_combo(ui: &mut Ui, id: &str, data: &Data<'_>, remote: &mut String) {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(remote.as_str())
-        .width(260.0)
-        .show_ui(ui, |ui| {
-            for r in &data.refs.remotes {
-                ui.selectable_value(remote, r.name.clone(), &r.name);
-            }
-        });
+    let choices: Vec<_> = data
+        .refs
+        .remotes
+        .iter()
+        .map(|r| Choice::new(r.name.clone(), &r.name).icon(&icons::REMOTE))
+        .collect();
+    Select::new(ui, id, remote.as_str())
+        .icon(&icons::REMOTE)
+        .width(ui.available_width())
+        .show(ui, remote, &choices);
 }
 
+/// The local branches and, with `remotes`, the remote ones after them.
 fn ref_combo(ui: &mut Ui, id: &str, data: &Data<'_>, value: &mut String, remotes: bool) {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(short(value))
-        .width(320.0)
-        .height(360.0)
-        .show_ui(ui, |ui| {
-            for b in &data.refs.branches {
-                ui.selectable_value(value, b.name.clone(), &b.name);
-            }
-            if remotes {
-                ui.separator();
-                for b in &data.refs.remote_branches {
-                    let full = b.full();
-                    ui.selectable_value(value, full.clone(), full);
-                }
-            }
-        });
+    let local = data
+        .refs
+        .branches
+        .iter()
+        .map(|b| Choice::new(b.name.clone(), &b.name).icon(&icons::BRANCH));
+    let remote = data
+        .refs
+        .remote_branches
+        .iter()
+        .filter(|_| remotes)
+        .map(|b| Choice::new(b.full(), b.full()).icon(&icons::REMOTE));
+    let choices: Vec<_> = local.chain(remote).collect();
+    Select::new(ui, id, short(value))
+        .icon(&icons::BRANCH)
+        .width(ui.available_width())
+        .show(ui, value, &choices);
 }
 
 fn error(ui: &mut Ui, text: &str) {
@@ -569,21 +577,19 @@ pub fn show(
                 remote_combo(ui, "pull-remote", data, remote);
                 ui.add_space(6.0);
                 label(ui, tr(i18n::REMOTE_BRANCH));
-                egui::ComboBox::from_id_salt("pull-branch")
-                    .selected_text(branch.as_str())
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        for b in data
-                            .refs
-                            .remote_branches
-                            .iter()
-                            .filter(|b| &b.remote == remote && b.name != "HEAD")
-                        {
-                            ui.selectable_value(branch, b.name.clone(), &b.name);
-                        }
-                    });
+                let branches: Vec<_> = data
+                    .refs
+                    .remote_branches
+                    .iter()
+                    .filter(|b| &b.remote == remote && b.name != "HEAD")
+                    .map(|b| Choice::new(b.name.clone(), &b.name).icon(&icons::BRANCH))
+                    .collect();
+                Select::new(ui, "pull-branch", branch.as_str())
+                    .icon(&icons::BRANCH)
+                    .width(ui.available_width())
+                    .show(ui, branch, &branches);
                 ui.add_space(6.0);
-                ui.checkbox(rebase, tr(i18n::PULL_REBASE));
+                controls::check(ui, rebase, tr(i18n::PULL_REBASE));
                 if data.refs.remotes.is_empty() {
                     error(ui, tr(i18n::NO_REMOTES));
                 }
@@ -616,7 +622,7 @@ pub fn show(
                         .striped(true)
                         .show(ui, |ui| {
                             for row in rows.iter_mut() {
-                                ui.checkbox(&mut row.selected, &row.local);
+                                controls::check(ui, &mut row.selected, &row.local);
                                 ui.label("→");
                                 ui.add(
                                     TextEdit::singleline(&mut row.remote_name).desired_width(220.0),
@@ -626,8 +632,8 @@ pub fn show(
                         });
                 });
                 ui.add_space(6.0);
-                ui.checkbox(tags, tr(i18n::PUSH_ALL_TAGS));
-                ui.checkbox(force, tr(i18n::FORCE_WITH_LEASE));
+                controls::check(ui, tags, tr(i18n::PUSH_ALL_TAGS));
+                controls::check(ui, force, tr(i18n::FORCE_WITH_LEASE));
                 if *force {
                     ui.label(
                         RichText::new(tr(i18n::FORCE_WARNING))
@@ -694,22 +700,21 @@ pub fn show(
                 420.0,
                 |ui| {
                     label(ui, tr(i18n::REMOTE));
-                    egui::ComboBox::from_id_salt("fetch-remote")
-                        .selected_text(
-                            remote
-                                .clone()
-                                .unwrap_or_else(|| tr(i18n::ALL_REMOTES).to_owned()),
-                        )
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(remote, None, tr(i18n::ALL_REMOTES));
-                            for r in &data.refs.remotes {
-                                ui.selectable_value(remote, Some(r.name.clone()), &r.name);
-                            }
-                        });
+                    let all = Choice::new(None, tr(i18n::ALL_REMOTES));
+                    let choices: Vec<_> = std::iter::once(all)
+                        .chain(data.refs.remotes.iter().map(|r| {
+                            Choice::new(Some(r.name.clone()), &r.name).icon(&icons::REMOTE)
+                        }))
+                        .collect();
+                    let shown = remote
+                        .clone()
+                        .unwrap_or_else(|| tr(i18n::ALL_REMOTES).to_owned());
+                    Select::new(ui, "fetch-remote", shown)
+                        .icon(&icons::REMOTE)
+                        .width(ui.available_width())
+                        .show(ui, remote, &choices);
                     ui.add_space(6.0);
-                    ui.checkbox(prune, tr(i18n::PRUNE))
-                        .on_hover_text(tr(i18n::PRUNE_HELP));
+                    controls::check(ui, prune, tr(i18n::PRUNE)).on_hover_text(tr(i18n::PRUNE_HELP));
                     !data.refs.remotes.is_empty()
                 },
             );
@@ -747,7 +752,7 @@ pub fn show(
                     label(ui, tr(i18n::START_POINT));
                     ui.add(TextEdit::singleline(start).desired_width(f32::INFINITY));
                     ui.add_space(6.0);
-                    ui.checkbox(checkout, tr(i18n::CHECKOUT_NEW_BRANCH));
+                    controls::check(ui, checkout, tr(i18n::CHECKOUT_NEW_BRANCH));
                     valid_ref_name(name) && !exists && !start.trim().is_empty()
                 },
             );
@@ -797,8 +802,7 @@ pub fn show(
                             i18n::MERGE_SQUASH_HELP,
                         ),
                     ] {
-                        ui.radio_value(mode, value, tr(name))
-                            .on_hover_text(tr(help));
+                        controls::option_card(ui, mode, value, tr(name), Some(tr(help)));
                     }
                     if matches!(mode, MergeMode::NoFastForward | MergeMode::FastForward) {
                         ui.add_space(6.0);
@@ -836,8 +840,8 @@ pub fn show(
                 |ui| {
                     field(ui, tr(i18n::STASH_MESSAGE), message, tr(i18n::OPTIONAL));
                     ui.add_space(6.0);
-                    ui.checkbox(include_untracked, tr(i18n::INCLUDE_UNTRACKED));
-                    ui.checkbox(keep_index, tr(i18n::KEEP_STAGED));
+                    controls::check(ui, include_untracked, tr(i18n::INCLUDE_UNTRACKED));
+                    controls::check(ui, keep_index, tr(i18n::KEEP_STAGED));
                     !data.status.entries.is_empty()
                 },
             );
@@ -861,10 +865,16 @@ pub fn show(
                     ui.label(tr(i18n::DISCARD_BODY));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.small_button(tr(i18n::SELECT_ALL)).clicked() {
+                        if ui
+                            .add(controls::small_button(tr(i18n::SELECT_ALL)))
+                            .clicked()
+                        {
                             files.iter_mut().for_each(|f| f.2 = true);
                         }
-                        if ui.small_button(tr(i18n::SELECT_NONE)).clicked() {
+                        if ui
+                            .add(controls::small_button(tr(i18n::SELECT_NONE)))
+                            .clicked()
+                        {
                             files.iter_mut().for_each(|f| f.2 = false);
                         }
                     });
@@ -875,7 +885,7 @@ pub fn show(
                             } else {
                                 path.clone()
                             };
-                            ui.checkbox(checked, text);
+                            controls::check(ui, checked, text);
                         }
                     });
                     files.iter().any(|f| f.2)
@@ -941,7 +951,7 @@ pub fn show(
                     label(ui, tr(i18n::COMMIT_HASH));
                     ui.add(TextEdit::singleline(target).desired_width(f32::INFINITY));
                     ui.add_space(6.0);
-                    ui.checkbox(annotated, tr(i18n::ANNOTATED_TAG));
+                    controls::check(ui, annotated, tr(i18n::ANNOTATED_TAG));
                     if *annotated {
                         ui.add(
                             TextEdit::multiline(message)
@@ -951,11 +961,11 @@ pub fn show(
                         );
                     }
                     if exists {
-                        ui.checkbox(force, tr(i18n::MOVE_EXISTING_TAG));
+                        controls::check(ui, force, tr(i18n::MOVE_EXISTING_TAG));
                     }
                     if !data.refs.remotes.is_empty() {
                         ui.horizontal(|ui| {
-                            ui.checkbox(push, tr(i18n::PUSH_TAG));
+                            controls::check(ui, push, tr(i18n::PUSH_TAG));
                             if *push {
                                 remote_combo(ui, "tag-remote", data, remote);
                             }
@@ -1000,19 +1010,17 @@ pub fn show(
                 } else {
                     label(ui, tr(i18n::NAME));
                     let prefix = format!("{}/", kind.word());
-                    egui::ComboBox::from_id_salt("flow-finish")
-                        .selected_text(name.as_str())
-                        .show_ui(ui, |ui| {
-                            for b in data
-                                .refs
-                                .branches
-                                .iter()
-                                .filter(|b| b.name.starts_with(&prefix))
-                            {
-                                let short = b.name[prefix.len()..].to_owned();
-                                ui.selectable_value(name, short.clone(), short);
-                            }
-                        });
+                    let choices: Vec<_> = data
+                        .refs
+                        .branches
+                        .iter()
+                        .filter_map(|b| b.name.strip_prefix(&prefix))
+                        .map(|short| Choice::new(short.to_owned(), short).icon(&icons::BRANCH))
+                        .collect();
+                    Select::new(ui, "flow-finish", name.as_str())
+                        .icon(&icons::BRANCH)
+                        .width(ui.available_width())
+                        .show(ui, name, &choices);
                 }
                 valid_ref_name(name)
             });
@@ -1062,7 +1070,7 @@ pub fn show(
                         (PatchMode::Index, i18n::PATCH_INDEX),
                         (PatchMode::Commit, i18n::PATCH_COMMIT),
                     ] {
-                        ui.radio_value(mode, value, tr(text));
+                        controls::option_card(ui, mode, value, tr(text), None);
                     }
                     file.is_file()
                 },
@@ -1166,8 +1174,7 @@ pub fn show(
                         (ResetMode::Mixed, i18n::RESET_MIXED, i18n::RESET_MIXED_HELP),
                         (ResetMode::Hard, i18n::RESET_HARD, i18n::RESET_HARD_HELP),
                     ] {
-                        ui.radio_value(mode, value, tr(name));
-                        ui.label(RichText::new(tr(help)).small().color(palette(ui).muted));
+                        controls::option_card(ui, mode, value, tr(name), Some(tr(help)));
                     }
                     if *mode == ResetMode::Hard {
                         ui.add_space(4.0);
@@ -1244,7 +1251,7 @@ pub fn show(
                     ui.label(tr(i18n::PICK_BRANCH_BODY));
                     ui.add_space(8.0);
                     for (i, name) in branches.iter().enumerate() {
-                        ui.radio_value(chosen, i, name);
+                        controls::option_card(ui, chosen, i, name, None);
                     }
                     *chosen < branches.len()
                 },
@@ -1270,7 +1277,7 @@ pub fn show(
                 |ui| {
                     ui.label(format!("{index}: {message}"));
                     ui.add_space(6.0);
-                    ui.checkbox(pop, tr(i18n::DELETE_AFTER_APPLY));
+                    controls::check(ui, pop, tr(i18n::DELETE_AFTER_APPLY));
                     true
                 },
             );
@@ -1291,20 +1298,24 @@ pub fn show(
                 440.0,
                 |ui| {
                     label(ui, &format!("{} {branch}", tr(i18n::UPSTREAM_OF)));
-                    egui::ComboBox::from_id_salt("upstream")
-                        .selected_text(if upstream.is_empty() {
-                            tr(i18n::NONE)
-                        } else {
-                            upstream.as_str()
-                        })
-                        .width(320.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(upstream, String::new(), tr(i18n::NONE));
-                            for b in &data.refs.remote_branches {
-                                let full = b.full();
-                                ui.selectable_value(upstream, full.clone(), full);
-                            }
-                        });
+                    let none = Choice::new(String::new(), tr(i18n::NONE));
+                    let choices: Vec<_> = std::iter::once(none)
+                        .chain(
+                            data.refs
+                                .remote_branches
+                                .iter()
+                                .map(|b| Choice::new(b.full(), b.full()).icon(&icons::REMOTE)),
+                        )
+                        .collect();
+                    let shown = if upstream.is_empty() {
+                        tr(i18n::NONE)
+                    } else {
+                        upstream.as_str()
+                    };
+                    Select::new(ui, "upstream", shown)
+                        .icon(&icons::REMOTE)
+                        .width(ui.available_width())
+                        .show(ui, upstream, &choices);
                     true
                 },
             );
@@ -1430,8 +1441,8 @@ fn interactive(ui: &mut Ui, items: &mut Vec<TodoItem>, editing: &mut Option<usiz
                 } else {
                     p.raised
                 })
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::symmetric(6, 4));
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 5));
             let row = frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let handle = ui
@@ -1442,26 +1453,19 @@ fn interactive(ui: &mut Ui, items: &mut Vec<TodoItem>, editing: &mut Option<usiz
                     handle
                         .on_hover_cursor(egui::CursorIcon::Grab)
                         .on_hover_text(tr(i18n::DRAG_TO_REORDER));
-                    if ui
-                        .add_enabled(i > 0, egui::Button::new("▲").small())
-                        .clicked()
-                    {
+                    if ui.add_enabled(i > 0, controls::small_button("▲")).clicked() {
                         moved = Some((i, i - 1));
                     }
                     if ui
-                        .add_enabled(i + 1 < count, egui::Button::new("▼").small())
+                        .add_enabled(i + 1 < count, controls::small_button("▼"))
                         .clicked()
                     {
                         moved = Some((i, i + 1));
                     }
-                    egui::ComboBox::from_id_salt(("todo-action", i))
-                        .selected_text(item.action.word())
-                        .width(80.0)
-                        .show_ui(ui, |ui| {
-                            for action in TodoAction::ALL {
-                                ui.selectable_value(&mut item.action, action, action.word());
-                            }
-                        });
+                    let actions = TodoAction::ALL.map(|a| Choice::new(a, a.word()));
+                    Select::new(ui, ("todo-action", i), item.action.word())
+                        .width(100.0)
+                        .show(ui, &mut item.action, &actions);
                     ui.label(
                         RichText::new(short(&item.id.to_string()))
                             .monospace()
@@ -1475,7 +1479,9 @@ fn interactive(ui: &mut Ui, items: &mut Vec<TodoItem>, editing: &mut Option<usiz
                     };
                     ui.label(summary);
                     if matches!(item.action, TodoAction::Reword | TodoAction::Squash)
-                        && ui.small_button(tr(i18n::EDIT_MESSAGE)).clicked()
+                        && ui
+                            .add(controls::small_button(tr(i18n::EDIT_MESSAGE)))
+                            .clicked()
                     {
                         *editing = if *editing == Some(i) { None } else { Some(i) };
                         if item.message.is_none() {
@@ -1545,23 +1551,26 @@ fn repo_settings(
                 .color(p.muted),
         );
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (tab, name) in [
-                (SettingsTab::Remotes, i18n::REMOTES),
-                (SettingsTab::Identity, i18n::IDENTITY),
-                (SettingsTab::Ignore, i18n::LOCAL_IGNORE),
-                (SettingsTab::Config, i18n::CONFIG_FILE),
-            ] {
-                ui.selectable_value(&mut s.tab, tab, tr(name));
-            }
-        });
+        controls::segmented(
+            ui,
+            "repo-settings-tab",
+            &mut s.tab,
+            &[
+                (SettingsTab::Remotes, tr(i18n::REMOTES)),
+                (SettingsTab::Identity, tr(i18n::IDENTITY)),
+                (SettingsTab::Ignore, tr(i18n::LOCAL_IGNORE)),
+                (SettingsTab::Config, tr(i18n::CONFIG_FILE)),
+            ],
+        );
+        ui.add_space(4.0);
         ui.separator();
         ui.add_space(6.0);
         // The same height on every tab, so the dialog doesn't jump and Close stays at the bottom.
+        let height = SETTINGS_BODY.min(theme::dialog_height(ctx, 210.0));
         ScrollArea::vertical()
             .id_salt("repo-settings-body")
-            .max_height(SETTINGS_BODY)
-            .min_scrolled_height(SETTINGS_BODY)
+            .max_height(height)
+            .min_scrolled_height(height)
             .auto_shrink([false, false])
             .show(ui, |ui| match s.tab {
                 SettingsTab::Remotes => {
@@ -1703,7 +1712,7 @@ fn repo_settings(
                 SettingsTab::Config => {
                     ui.label(RichText::new(tr(i18n::CONFIG_HELP)).small().color(p.muted));
                     ScrollArea::vertical()
-                        .max_height(SETTINGS_BODY - 70.0)
+                        .max_height(height - 70.0)
                         .show(ui, |ui| {
                             ui.add(
                                 TextEdit::multiline(&mut s.config)

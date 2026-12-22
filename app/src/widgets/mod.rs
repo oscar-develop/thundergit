@@ -1,6 +1,7 @@
 //! Widgets shared by every view, independent of git.
 
 pub mod confirm;
+pub mod controls;
 pub mod icons;
 pub mod list;
 pub mod notices;

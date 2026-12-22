@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    self, Align2, Color32, Rect, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
+    Align2, Color32, Rect, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 use thundergit_git::model::{Branch, RemoteBranch};
 use thundergit_git::ops::Op;
@@ -13,9 +13,10 @@ use super::{Action, Data, View, dialogs};
 use crate::hosting::WebRepo;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
+use crate::widgets::controls;
 use crate::widgets::icons::{self, Icon};
 
-const ROW: f32 = 24.0;
+const ROW: f32 = 27.0;
 
 #[derive(Default)]
 pub struct Sidebar {
@@ -54,11 +55,13 @@ fn item(ui: &mut Ui, it: &Item<'_>) -> Response {
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, it.selected, it.text));
     let painter = ui.painter();
     if it.selected {
-        painter.rect_filled(rect, 5.0, p.selection);
+        painter.rect_filled(rect, 7.0, p.selection);
+        let bar = Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, ROW - 12.0));
+        painter.rect_filled(bar, 1.5, p.accent);
     } else if response.hovered() {
-        painter.rect_filled(rect, 5.0, p.hover);
+        painter.rect_filled(rect, 7.0, p.hover);
     }
-    let mut x = rect.left() + 6.0 + it.depth as f32 * 14.0;
+    let mut x = rect.left() + 9.0 + it.depth as f32 * 14.0;
     let y = rect.center().y;
     if let Some(open) = it.folder {
         let chevron = if open {
@@ -79,19 +82,21 @@ fn item(ui: &mut Ui, it: &Item<'_>) -> Response {
             painter,
             Rect::from_center_size(pos2(x + 7.0, y), vec2(15.0, 15.0)),
             icon,
-            p.muted,
+            if it.selected || it.strong {
+                p.accent_ink
+            } else {
+                p.muted
+            },
         );
-        x += 20.0;
+        x += 22.0;
     }
     let mut right = rect.right() - 6.0;
     if let Some((badge, color)) = &it.badge {
-        let galley = painter.layout_no_wrap(badge.clone(), theme::small(), *color);
-        right -= galley.size().x;
-        painter.galley(pos2(right, y - galley.size().y / 2.0), galley, *color);
-        right -= 6.0;
+        let fill = color.gamma_multiply(0.16);
+        right = controls::paint_pill(painter, pos2(right, y), badge, *color, fill) - 6.0;
     }
     let font = if it.strong {
-        egui::FontId::new(13.5, egui::FontFamily::Proportional)
+        theme::semibold(13.5)
     } else {
         theme::body()
     };
@@ -113,7 +118,7 @@ impl Sidebar {
     ) -> (bool, bool) {
         let p = palette(ui);
         let open = !self.collapsed.contains(key);
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut added = false;
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
@@ -130,12 +135,19 @@ impl Sidebar {
             chevron,
             p.muted,
         );
-        painter.text(
+        let name = painter.text(
             pos2(rect.left() + 18.0, rect.center().y),
             Align2::LEFT_CENTER,
-            format!("{title}  {count}"),
-            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+            title,
+            theme::semibold(12.0),
             p.muted,
+        );
+        painter.text(
+            pos2(name.right() + 7.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            count,
+            theme::small(),
+            p.muted.gamma_multiply(0.75),
         );
         if let Some(label) = add {
             let button_rect = Rect::from_center_size(
@@ -252,7 +264,9 @@ impl Sidebar {
                         if response.clicked() {
                             acts.push(Action::ShowCommit(tag.target));
                         }
-                        response.context_menu(|ui| tag_menu(ui, &tag.name, tag.target, data, acts));
+                        controls::context_menu(&response, |ui| {
+                            tag_menu(ui, &tag.name, tag.target, data, acts)
+                        });
                     }
                 }
 
@@ -282,7 +296,7 @@ impl Sidebar {
                                 self.collapsed.remove(&key);
                             }
                         }
-                        response.context_menu(|ui| {
+                        controls::context_menu(&response, |ui| {
                             remote_menu(ui, &remote.name, &remote.fetch_url, acts)
                         });
                         if is_open {
@@ -311,8 +325,9 @@ impl Sidebar {
                                             dialogs::Dialog::checkout_remote(b),
                                         ));
                                     }
-                                    response
-                                        .context_menu(|ui| remote_branch_menu(ui, b, data, acts));
+                                    controls::context_menu(&response, |ui| {
+                                        remote_branch_menu(ui, b, data, acts)
+                                    });
                                 },
                             );
                         }
@@ -343,7 +358,7 @@ impl Sidebar {
                             )));
                         }
                         let index = stash.index;
-                        response.context_menu(|ui| {
+                        controls::context_menu(&response, |ui| {
                             if ui.button(tr(i18n::SHOW_CHANGES)).clicked() {
                                 acts.push(Action::Inspect(stash.id));
                                 ui.close();
@@ -398,7 +413,7 @@ impl Sidebar {
                             if response.double_clicked() {
                                 acts.push(Action::OpenSubmodule(sub.path.clone()));
                             }
-                            response.context_menu(|ui| {
+                            controls::context_menu(&response, |ui| {
                                 if ui.button(tr(i18n::OPEN_SUBMODULE)).clicked() {
                                     acts.push(Action::OpenSubmodule(sub.path.clone()));
                                     ui.close();
@@ -529,7 +544,7 @@ impl Sidebar {
         if response.double_clicked() && !b.is_head {
             acts.push(Action::Run(Op::Checkout(b.name.clone())));
         }
-        response.context_menu(|ui| branch_menu(ui, b, data, acts));
+        controls::context_menu(&response, |ui| branch_menu(ui, b, data, acts));
     }
 }
 
@@ -664,7 +679,7 @@ fn tag_menu(
         );
     }
     if !data.refs.remotes.is_empty() {
-        ui.menu_button(tr(i18n::PUSH_TAG), |ui| {
+        controls::menu_button(ui, tr(i18n::PUSH_TAG), |ui| {
             for remote in &data.refs.remotes {
                 if ui.button(&remote.name).clicked() {
                     close_with(
