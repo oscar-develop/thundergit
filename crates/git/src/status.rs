@@ -152,6 +152,10 @@ pub fn parse(bytes: &[u8]) -> Status {
                     submodule: sub.starts_with('S'),
                 });
             }
+            // A repository inside the working tree (its own `.git`, not a submodule) comes as its
+            // folder with a trailing slash: git doesn't look inside it, and there is no file to
+            // show or stage. SourceTree leaves it out too.
+            b'?' if record.ends_with('/') => {}
             b'?' => status.entries.push(StatusEntry {
                 path: record[2..].to_owned(),
                 old_path: None,
@@ -185,6 +189,7 @@ mod tests {
             "old name.txt",
             "u UU N... 100644 100644 100644 100644 a b c both.txt",
             "? fresh.txt",
+            "? nested-repo/",
             "1 .M S.M. 160000 160000 160000 aaa aaa sub",
             "",
         ]
@@ -202,6 +207,8 @@ mod tests {
         assert!(find("both.txt").is_conflict());
         assert!(find("fresh.txt").is_untracked());
         assert!(find("sub").submodule);
+        // A repository inside the working tree is not a change of this one.
+        assert!(s.entries.iter().all(|e| !e.path.starts_with("nested-repo")));
         assert_eq!(s.staged().count(), 2);
         assert_eq!(s.unstaged().count(), 4);
     }

@@ -993,3 +993,22 @@ fn patch_files_and_submodules() {
         assert!(!gitmodules.contains("vendor/lib"));
     });
 }
+
+/// A repository cloned or created inside another one's working tree (not a submodule) is not a
+/// change of the outer one: git reports only its folder, which can't be shown or staged.
+#[test]
+fn a_nested_repository_is_not_listed_as_a_change() {
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        commit_file(p, "a.txt", "a\n", "First").await;
+        let inner = p.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        sh(&inner, &["init", "-q", "--initial-branch=main"]).await;
+        std::fs::write(inner.join("notes.txt"), "x\n").unwrap();
+        std::fs::write(p.join("fresh.txt"), "new\n").unwrap();
+        let st = status::read(&git(), p).await.unwrap();
+        let paths: Vec<_> = st.unstaged().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["fresh.txt"]);
+    });
+}
