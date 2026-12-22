@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
+use thundergit_core::search::{fold, marked};
 use tokio_util::sync::CancellationToken;
 
 use crate::cli::{Call, Git};
@@ -217,6 +218,72 @@ impl SearchQuery {
 /// `%H %P %an %ae %at %s`, separated by 0x1f; records separated by NUL.
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s";
 
+/// A letter with or without accents, as git's regular expressions: bytes, not letters, so it can't
+/// be a set in brackets. `None` if it is not a letter that can have them.
+fn letter(c: char, [open, or, close]: [&str; 3]) -> Option<String> {
+    let plain = fold(c.encode_utf8(&mut [0; 4])).chars().next()?;
+    let mut out = format!("{open}{plain}");
+    let mut any = false;
+    for c in marked(plain) {
+        any = true;
+        out.push_str(or);
+        out.push(c);
+    }
+    out.push_str(close);
+    any.then_some(out)
+}
+
+/// The basic regular expression the user wrote, with its letters matching with any accent too.
+/// What is escaped or in brackets stays as it is.
+fn any_accent(text: &str) -> String {
+    const GROUP: [&str; 3] = [r"\(", r"\|", r"\)"];
+    // The groups added here would change the number of the ones it refers to.
+    let refers = |w: &[u8]| w[0] == b'\\' && w[1].is_ascii_digit();
+    if text.as_bytes().windows(2).any(refers) {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                out.extend(rest.next());
+            }
+            '[' if rest.as_str().contains(']') => {
+                out.push(c);
+                for c in rest.by_ref() {
+                    out.push(c);
+                    if c == ']' && !out.ends_with("[]") && !out.ends_with("[^]") {
+                        break;
+                    }
+                }
+            }
+            _ => match letter(c, GROUP) {
+                Some(letter) => out.push_str(&letter),
+                None => out.push(c),
+            },
+        }
+    }
+    out
+}
+
+/// An extended regular expression that matches this text, with any accent.
+fn literal_any_accent(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if let Some(letter) = letter(c, ["(", "|", ")"]) {
+            out.push_str(&letter);
+            continue;
+        }
+        if r"\^$.|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub async fn search(
     git: &Git,
     dir: &Path,
@@ -224,20 +291,29 @@ pub async fn search(
     cancel: &CancellationToken,
     mut page: impl FnMut(LogPage),
 ) -> Result<usize, GitError> {
-    let mut call = Call::read(["log", "-z", FORMAT, "--regexp-ignore-case"]);
+    let mut call = Call::read([
+        "log",
+        "-z",
+        FORMAT,
+        "--regexp-ignore-case",
+        "--basic-regexp",
+    ]);
     if !query.hash.trim().is_empty() {
         call = call.args(["--no-walk", query.hash.trim()]);
     } else if query.all {
         call = call.arg("--all");
     }
     if !query.message.trim().is_empty() {
-        call = call.arg(format!("--grep={}", query.message.trim()));
+        call = call.arg(format!("--grep={}", any_accent(query.message.trim())));
     }
     if !query.author.trim().is_empty() {
-        call = call.arg(format!("--author={}", query.author.trim()));
+        call = call.arg(format!("--author={}", any_accent(query.author.trim())));
     }
     if !query.content.is_empty() {
-        call = call.arg(format!("-S{}", query.content));
+        call = call.args([
+            "--pickaxe-regex".to_owned(),
+            format!("-S{}", literal_any_accent(&query.content)),
+        ]);
     }
     if !query.regex.is_empty() {
         call = call.arg(format!("-G{}", query.regex));
@@ -317,6 +393,15 @@ fn parse_record(record: &[u8], names: &mut Interner) -> Option<CommitRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_with_any_accent() {
+        assert_eq!(any_accent("b.*"), "b.*");
+        assert_eq!(any_accent("Ĥb"), r"\(h\|ĥ\|Ĥ\)b");
+        assert_eq!(any_accent(r"\wh[]h]"), r"\w\(h\|ĥ\|Ĥ\)[]h]");
+        assert_eq!(any_accent(r"\(h\)\1"), r"\(h\)\1");
+        assert_eq!(literal_any_accent("f(H)"), r"f\((h|ĥ|Ĥ)\)");
+    }
 
     #[test]
     fn a_log_record() {

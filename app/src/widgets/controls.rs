@@ -8,6 +8,7 @@ use eframe::egui::{
     StrokeKind, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
+use thundergit_core::search::fold;
 
 use super::icons::{self, Icon};
 use super::list::line_job;
@@ -206,7 +207,7 @@ impl Select {
                     if fresh {
                         edit.request_focus();
                     }
-                    needle = text.trim().to_lowercase();
+                    needle = fold(text.trim());
                     let fresh = fresh && !edit.has_focus();
                     ui.data_mut(|d| d.insert_temp(state, (text, fresh)));
                     ui.add_space(2.0);
@@ -215,7 +216,7 @@ impl Select {
                 ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     let mut any = false;
                     for c in choices {
-                        if !needle.is_empty() && !c.text.to_lowercase().contains(&needle) {
+                        if !needle.is_empty() && !fold(&c.text).contains(&needle) {
                             continue;
                         }
                         let first = !any;

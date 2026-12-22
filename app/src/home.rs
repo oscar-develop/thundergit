@@ -13,6 +13,7 @@ use eframe::egui::{
 use thundergit_core::UiError;
 use thundergit_core::link::Waker;
 use thundergit_core::repos::RepoEntry;
+use thundergit_core::search::fold;
 use thundergit_core::secrets::SecretStore;
 use thundergit_core::settings::Settings;
 use thundergit_git::cli::{Call, OnProgress};
@@ -829,7 +830,7 @@ impl Home {
                     );
                     return;
                 }
-                let needle = self.filter.trim().to_lowercase();
+                let needle = fold(self.filter.trim());
                 let mut folders: Vec<&str> = repos.iter().map(|r| r.folder.as_str()).collect();
                 folders.sort_unstable();
                 folders.dedup();
@@ -849,12 +850,8 @@ impl Home {
                             .filter(|r| r.folder == folder)
                             .filter(|r| {
                                 needle.is_empty()
-                                    || r.name.to_lowercase().contains(&needle)
-                                    || r.path
-                                        .display()
-                                        .to_string()
-                                        .to_lowercase()
-                                        .contains(&needle)
+                                    || fold(&r.name).contains(&needle)
+                                    || fold(&r.path.display().to_string()).contains(&needle)
                             })
                             .collect::<Vec<_>>();
                         (folder, items)

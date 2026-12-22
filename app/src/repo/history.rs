@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 use thundergit_core::UiError;
 use thundergit_core::link::{RequestId, UiLink, Waker};
+use thundergit_core::search::fold;
 use thundergit_core::settings::Settings;
 use thundergit_git::diff::{DiffOptions, DiffTarget};
 use thundergit_git::graph::{COLORS, GraphRow, SegmentKind};
@@ -292,7 +293,7 @@ impl History {
     }
 
     fn apply_filter(&mut self) {
-        let needle = self.filter.trim().to_lowercase();
+        let needle = fold(self.filter.trim());
         if needle.is_empty() {
             if self.filtered.is_some() {
                 self.filtered = None;
@@ -308,8 +309,8 @@ impl History {
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                r.summary.to_lowercase().contains(&needle)
-                    || r.author.to_lowercase().contains(&needle)
+                fold(&r.summary).contains(&needle)
+                    || fold(&r.author).contains(&needle)
                     || r.id.to_string().starts_with(&needle)
             })
             .map(|(i, _)| i)

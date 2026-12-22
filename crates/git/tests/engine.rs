@@ -702,6 +702,48 @@ fn history_with_graph_details_and_search() {
 }
 
 #[test]
+fn a_search_ignores_capitals_and_accents() {
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        commit_file(p, "a.txt", "Migración (v1)\n", "Logística: patio").await;
+        commit_file(p, "b.txt", "migracion (v1)\n", "logistica L2").await;
+        commit_file(p, "c.txt", "migrac.on\n", "Other").await;
+        let find = async |query: log::SearchQuery| {
+            let mut found = Vec::new();
+            log::search(&git(), p, &query, &CancellationToken::new(), |page| {
+                found.extend(page.rows.into_iter().map(|r| r.summary));
+            })
+            .await
+            .unwrap();
+            found
+        };
+        for text in ["logistica", "LOGÍSTICA", "lógistica", "log.*ica"] {
+            let message = text.to_owned();
+            let found = find(log::SearchQuery {
+                message,
+                ..Default::default()
+            });
+            assert_eq!(found.await, ["logistica L2", "Logística: patio"], "{text}");
+        }
+        for text in ["migracion (V1)", "MIGRACIÓN (v1)"] {
+            let content = text.to_owned();
+            let found = find(log::SearchQuery {
+                content,
+                ..Default::default()
+            });
+            assert_eq!(found.await, ["logistica L2", "Logística: patio"], "{text}");
+        }
+        let content = "migrac.on".to_owned();
+        let found = find(log::SearchQuery {
+            content,
+            ..Default::default()
+        });
+        assert_eq!(found.await, ["Other"]);
+    });
+}
+
+#[test]
 fn remotes_fetch_pull_push_and_clone() {
     runtime().block_on(async {
         let upstream = new_repo().await;

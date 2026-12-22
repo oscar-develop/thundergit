@@ -106,6 +106,10 @@ about a merge.
 nothing it finds is hidden. The box of a folder chooses everything in it, also collapsed; a range with Shift only takes
 what is on screen.
 
+**Searches ignore capitals and accents**, so `logistica` finds `Logística` (`search.rs` in the core). Git can't do that
+on its own: for messages, authors and content each letter of the text goes to `git log` as a group with its accented
+forms. The search by regular expression takes the text as written.
+
 ## Accounts and SSH
 
 **Accounts use a personal access token, not OAuth.** OAuth needs an application registered with each service (and one per

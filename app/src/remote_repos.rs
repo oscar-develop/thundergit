@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, TextEdit, Ui, UiBuilder};
+use thundergit_core::search::fold;
 use thundergit_core::settings::Settings;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -258,15 +259,15 @@ impl RemoteRepos {
             .find(|a| a.secret_key() == key)
             .cloned()
             .unwrap_or_default();
-        let needle = self.filter.trim().to_lowercase();
+        let needle = fold(self.filter.trim());
         if let Some(list) = self.lists.get(&key) {
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for repo in list.iter().filter(|r| {
                         needle.is_empty()
-                            || r.full_name.to_lowercase().contains(&needle)
-                            || r.description.to_lowercase().contains(&needle)
+                            || fold(&r.full_name).contains(&needle)
+                            || fold(&r.description).contains(&needle)
                     }) {
                         let url = repo.clone_url(&account).to_owned();
                         repo_row(ui, repo, &url, out);
