@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "thundergit"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "eframe",
@@ -5423,7 +5423,7 @@ dependencies = [
 
 [[package]]
 name = "thundergit-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "directories",
  "keyring",
@@ -5439,7 +5439,7 @@ dependencies = [
 
 [[package]]
 name = "thundergit-git"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "criterion",
  "gix",
