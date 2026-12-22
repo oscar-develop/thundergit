@@ -140,11 +140,12 @@ Make the AppImage executable (file properties, or `chmod +x`) and open it; insta
 `sudo apt install ./ThunderGit-linux-x64.deb`. Saving passwords needs a secret service (GNOME Keyring, KWallet) and the file
 dialogs need `xdg-desktop-portal`; GNOME and KDE bring both.
 
-**macOS** 11 or newer, Apple Silicon and Intel: [ThunderGit-macos-universal.dmg](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-macos-universal.dmg). Drag ThunderGit to Applications, and install git if you don't have it.
+**macOS (beta)** 11 or newer, Apple Silicon and Intel: [ThunderGit-macos-universal.dmg](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-macos-universal.dmg). Drag ThunderGit to Applications, and install git if you don't have it.
 It is not notarized by Apple yet, so the first time macOS refuses to open it: go to **System Settings › Privacy & Security**
 and choose **Open Anyway**.
 
-The Linux and macOS versions pass the same automated tests as the Windows one but have had much less use: please
+The macOS version is in testing: GitHub builds it, but nobody has tried it by hand on a Mac yet. The Linux version has had
+much less use than the Windows one, and its ARM64 build has not been tried on a real machine. Please
 [report](https://github.com/oscar-develop/thundergit/issues/new/choose) anything odd. On both, new versions are announced and the
 download page is opened; only the Windows installer updates itself.
 
