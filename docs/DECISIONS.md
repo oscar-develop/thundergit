@@ -88,6 +88,9 @@ character the interface writes has a glyph.
 
 **Settings open as a tab**, as in ThunderDB, so they can stay open next to a repository.
 
+**The Help is inside Settings, written in the app.** It explains each feature in the three languages with no page to
+load and a search of its own; the status bar and the list of shortcuts open it.
+
 **The controls are our own, in one module.** `widgets/controls.rs` has the drop-downs, segmented choices, switches,
 check boxes, option cards and menus every view uses, painted with egui and the palette of the theme. They report their
 role, name and state to screen readers as egui's do. A drop-down with nine choices or more has a search field.

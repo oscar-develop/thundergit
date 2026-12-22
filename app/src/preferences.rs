@@ -13,6 +13,7 @@ use thundergit_core::Lang;
 use thundergit_core::settings::{Settings, TerminalKind, ThemeChoice};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
+use crate::help::Help;
 use crate::i18n::{self, tr};
 use crate::integrations::{self, Accounts, Services, SshKeys};
 use crate::shell::AppCx;
@@ -32,6 +33,7 @@ pub enum Section {
     Actions,
     Git,
     Appearance,
+    Help,
     About,
 }
 
@@ -50,6 +52,7 @@ enum Updates {
 pub struct Preferences {
     pub open: bool,
     pub section: Section,
+    help: Help,
     updates: Updates,
     progress: Arc<Progress>,
     install: Install,
@@ -62,6 +65,7 @@ impl Default for Preferences {
         Self {
             open: false,
             section: Section::General,
+            help: Help::default(),
             updates: Updates::Idle,
             progress: Arc::default(),
             install: Install::detect(),
@@ -201,6 +205,7 @@ impl Preferences {
                                     Section::Actions => integrations::custom_actions(ui, settings),
                                     Section::Git => git_section(ui, settings, git, &sv.git.exe),
                                     Section::Appearance => appearance(ui, settings),
+                                    Section::Help => self.help.ui(ui),
                                     Section::About => self.about(ui, logo, cx, close_app),
                                 }
                             });
@@ -218,6 +223,7 @@ impl Preferences {
             (Section::Ssh, &icons::KEY, i18n::SSH_KEYS),
             (Section::Actions, &icons::BOLT, i18n::CUSTOM_ACTIONS),
             (Section::Appearance, &icons::SUN, i18n::APPEARANCE),
+            (Section::Help, &icons::HELP, i18n::HELP),
             (Section::About, &icons::INFO, i18n::ABOUT),
         ] {
             if controls::nav_item(ui, icon, tr(name), self.section == section).clicked() {

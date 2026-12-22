@@ -3,6 +3,7 @@
 
 mod devtools;
 mod gallery;
+mod help;
 mod highlight;
 mod home;
 mod hosting;

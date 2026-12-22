@@ -51,7 +51,7 @@
     </td>
     <td width="33%" valign="top">
       <b>Careful with your work</b><br>
-      Force push is always <i>with lease</i> and, like a hard reset, asks you to type to confirm.
+      Force push is always <i>with lease</i> and, like a hard reset, asks for a second click.
       Hooks always run. No passwords stored by ThunderGit: git's credential helper and the system keyring.
     </td>
   </tr>
@@ -115,7 +115,8 @@ or committed with `git am`); Git LFS (track, pull) and git-flow (init, start and
 blame and the history of a file; a search of the whole history by message, author, content (`-S`/`-G`), path or hash;
 automatic fetch; repository settings (remotes, identity, local ignores, the config file itself); the Terminal button
 opens Git Bash (or Windows Terminal, PowerShell, cmd), Explorer the repository's folder; your own actions with the
-selected commit, file and branch; dark and light themes; keyboard shortcuts (F1 lists them).
+selected commit, file and branch; dark and light themes; keyboard shortcuts (F1 lists them); a Help
+section that explains every feature, with a search.
 
 ## Download
 

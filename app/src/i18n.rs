@@ -241,6 +241,9 @@ texts! {
     GONE = "desaparecida", "desapareguda", "gone";
     GO_TO_PARENT = "Ir al commit padre", "Ves al commit pare", "Go to the parent commit";
     GRAPH = "Grafo", "Graf", "Graph";
+    HELP = "Ayuda", "Ajuda", "Help";
+    HELP_INTRO = "Qué hace cada parte de la aplicación. Pulsa un tema para abrirlo.", "Què fa cada part de l'aplicació. Prem un tema per obrir-lo.", "What each part of the application does. Click a topic to open it.";
+    HELP_SEARCH = "Buscar en la ayuda", "Cerca a l'ajuda", "Search the help";
     HISTORY = "Historial", "Historial", "History";
     IDENTITY = "Identidad", "Identitat", "Identity";
     IDENTITY_HELP = "Nombre y email de los commits en este repositorio. Vacíos, se usa la identidad global.", "Nom i email dels commits en aquest repositori. Buits, es fa servir la identitat global.", "Name and email for commits in this repository. Empty, the global identity is used.";
@@ -301,6 +304,7 @@ texts! {
     NO_FILE_SELECTED = "Elige un archivo para ver sus cambios", "Tria un fitxer per veure'n els canvis", "Pick a file to see its changes";
     NO_FOLDER = "sin carpeta", "sense carpeta", "no folder";
     NO_IDENTITY = "Falta tu nombre y email de git (Ajustes › Git)", "Falta el teu nom i email de git (Configuració › Git)", "Your git name and email are missing (Settings › Git)";
+    NO_MATCHES = "No hay coincidencias", "No hi ha coincidències", "No matches";
     NO_RECENT_MESSAGES = "No hay mensajes recientes", "No hi ha missatges recents", "No recent messages";
     NO_REMOTES = "Este repositorio no tiene remotos", "Aquest repositori no té remots", "This repository has no remotes";
     NO_REPOSITORIES = "Aún no hay repositorios", "Encara no hi ha repositoris", "No repositories yet";
