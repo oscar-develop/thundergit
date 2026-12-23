@@ -279,18 +279,23 @@ pub async fn tracking(git: &Git, dir: &Path, refs: &mut Refs) -> Result<(), GitE
 
 pub async fn stashes(git: &Git, dir: &Path) -> Result<Vec<Stash>, GitError> {
     let output = git
-        .ok(dir, Call::read(["stash", "list", "--format=%H%x1f%gs"]))
+        .ok(
+            dir,
+            Call::read(["stash", "list", "--format=%H%x1f%ct%x1f%gs"]),
+        )
         .await?;
     Ok(output
         .stdout_text()
         .lines()
         .enumerate()
         .filter_map(|(index, line)| {
-            let (id, message) = line.split_once('\x1f')?;
+            let (id, rest) = line.split_once('\x1f')?;
+            let (time, message) = rest.split_once('\x1f')?;
             Some(Stash {
                 index,
                 id: Oid::from_hex(id.as_bytes()).ok()?,
                 message: message.to_owned(),
+                time: time.parse().unwrap_or_default(),
             })
         })
         .collect())

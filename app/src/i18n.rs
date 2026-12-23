@@ -223,6 +223,10 @@ texts! {
     FLOW_INIT = "Inicializar git-flow", "Inicialitza git-flow", "Initialize git-flow";
     FLOW_START = "Empezar", "Comença", "Start";
     FOLDER = "Carpeta", "Carpeta", "Folder";
+    FOLDERS = "Carpetas", "Carpetes", "Folders";
+    FOLDER_RENAME = "Cambiar el nombre de la carpeta…", "Canvia el nom de la carpeta…", "Rename folder…";
+    DROP_NO_FOLDER = "Suelta aquí para sacarlo de la carpeta", "Deixa-ho anar aquí per treure-ho de la carpeta", "Drop here to take it out of its folder";
+    OUT_OF_FOLDER = "Sacar de la carpeta", "Treu de la carpeta", "Take out of the folder";
     FORCE_BODY = "El remoto se sobrescribirá con tu versión. Si alguien ha enviado algo que no tienes, el push se rechaza (lease), pero los commits que reescribas desaparecerán del remoto.", "El remot se sobreescriurà amb la teva versió. Si algú ha enviat alguna cosa que no tens, el push es rebutja (lease), però els commits que reescriguis desapareixeran del remot.", "The remote will be overwritten with your version. If someone pushed something you don't have, the push is refused (lease), but commits you rewrote will disappear from the remote.";
     FORCE_PUSH = "Forzar el push", "Força el push", "Force push";
     FORCE_WARNING = "Reescribe la historia del remoto: úsalo solo si sabes por qué.", "Reescriu la història del remot: fes-lo servir només si saps per què.", "Rewrites the remote's history: use it only if you know why.";
@@ -288,8 +292,11 @@ texts! {
     MODE_CHANGED = "Solo cambian los permisos del archivo", "Només canvien els permisos del fitxer", "Only the file's mode changed";
     MODIFIED = "Modificado", "Modificat", "Modified";
     MOVE_EXISTING_TAG = "Mover la etiqueta existente aquí", "Mou l'etiqueta existent aquí", "Move the existing tag here";
+    MOVE_DOWN = "Bajar", "Baixa", "Move down";
+    MOVE_UP = "Subir", "Puja", "Move up";
     MOVE_TO_FOLDER = "Mover a carpeta…", "Mou a una carpeta…", "Move to folder…";
     NAME = "Nombre", "Nom", "Name";
+    NEW_FOLDER = "Nueva carpeta", "Carpeta nova", "New folder";
     NEW_BRANCH = "Nueva rama", "Branca nova", "New branch";
     NEW_TAG = "Nueva etiqueta", "Etiqueta nova", "New tag";
     NEW_VERSION = "Versión nueva", "Versió nova", "New version";
@@ -302,7 +309,6 @@ texts! {
     NO_CHANGES = "Sin cambios", "Sense canvis", "No changes";
     NO_COMMITS = "Aún no hay commits", "Encara no hi ha commits", "No commits yet";
     NO_FILE_SELECTED = "Elige un archivo para ver sus cambios", "Tria un fitxer per veure'n els canvis", "Pick a file to see its changes";
-    NO_FOLDER = "sin carpeta", "sense carpeta", "no folder";
     NO_IDENTITY = "Falta tu nombre y email de git (Ajustes › Git)", "Falta el teu nom i email de git (Configuració › Git)", "Your git name and email are missing (Settings › Git)";
     NO_MATCHES = "No hay coincidencias", "No hi ha coincidències", "No matches";
     NO_RECENT_MESSAGES = "No hay mensajes recientes", "No hi ha missatges recents", "No recent messages";
@@ -434,10 +440,11 @@ texts! {
     SHORTCUT_COPY_TEXT = "Copiar el texto elegido arrastrando en el diff", "Copia el text triat arrossegant al diff", "Copy the text chosen by dragging in the diff";
     SHORTCUT_STASH = "Stash", "Stash", "Stash";
     SHORTCUT_TABS = "Pestaña siguiente o anterior", "Pestanya següent o anterior", "Next or previous tab";
-    SHORTCUT_VIEWS = "Estado, historia o búsqueda", "Estat, història o cerca", "Status, history or search";
+    SHORTCUT_VIEWS = "Estado, historia, búsqueda o estadísticas", "Estat, història, cerca o estadístiques", "Status, history, search or statistics";
     SHOW_BASE = "Mostrar la base", "Mostra la base", "Show base";
     SHOW_CHANGES = "Ver los cambios", "Mostra els canvis", "Show changes";
     SHOW_IN_EXPLORER = "Mostrar en el explorador", "Mostra a l'explorador", "Show in file explorer";
+    SHOW_IN_TREE = "Ver en el árbol completo", "Mostra a l'arbre complet", "Show in the full tree";
     SHOW_IN_HISTORY = "Ver en la historia", "Mostra a la història", "Show in history";
     SHOW_REMOTES = "Ramas remotas", "Branques remotes", "Remote branches";
     SIDE_BY_SIDE = "Lado a lado", "Costat a costat", "Side by side";
@@ -514,6 +521,29 @@ texts! {
     WORKING_TREE_CLEAN = "Nada que hacer: la copia de trabajo está limpia", "Res a fer: la còpia de treball és neta", "Nothing to do: the working copy is clean";
     WORKSPACE = "Espacio de trabajo", "Espai de treball", "Workspace";
     ZOOM = "Tamaño", "Mida", "Size";
+}
+// The statistics of a repository.
+texts! {
+    STATISTICS = "Estadísticas", "Estadístiques", "Statistics";
+    ACTIVE_DAYS = "Días con commits", "Dies amb commits", "Days with commits";
+    BY_DAY = "Commits por día", "Commits per dia", "Commits per day";
+    BY_HOUR = "Por hora del día", "Per hora del dia", "By hour of the day";
+    BY_MONTH = "Commits por mes", "Commits per mes", "Commits per month";
+    BY_WEEKDAY = "Por día de la semana", "Per dia de la setmana", "By day of the week";
+    BUSIEST = "Máximo", "Màxim", "Busiest";
+    COMMITS = "Commits", "Commits", "Commits";
+    COUNT_MERGES = "Contar merges", "Compta els merges", "Count merges";
+    EVERYONE = "Todas las personas", "Totes les persones", "Everyone";
+    FIRST_COMMIT = "Primer commit", "Primer commit", "First commit";
+    IN_PERIOD = "En el periodo", "En el període", "In the period";
+    LAST_COMMIT = "Último commit", "Últim commit", "Last commit";
+    MONTH = "Mes", "Mes", "Month";
+    NEXT_PERIOD = "Periodo siguiente", "Període següent", "Next period";
+    PEOPLE = "Personas", "Persones", "People";
+    PEOPLE_HINT = "Pulsa en una persona para ver solo sus commits", "Prem en una persona per veure només els seus commits", "Click on someone to see only their commits";
+    PREVIOUS_PERIOD = "Periodo anterior", "Període anterior", "Previous period";
+    WHOLE_HISTORY = "toda la historia", "tota la història", "the whole history";
+    YEAR = "Año", "Any", "Year";
 }
 // Accounts, SSH keys, custom actions and the rest of what reaches outside the repository.
 texts! {

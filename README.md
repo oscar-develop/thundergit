@@ -63,8 +63,8 @@
 
 ## What it does
 
-**Repositories.** A browser of your repositories grouped in folders, with their branch, ahead/behind and whether they
-have changes; search; clone (URL, folder, name, branch, depth, submodules, with progress and cancel); add an existing one
+**Repositories.** A browser of your repositories grouped in folders you arrange by dragging, with their branch,
+ahead/behind and whether they have changes; search; clone (URL, folder, name, branch, depth, submodules, with progress and cancel); add an existing one
 by picking it or dropping its folder on the window; scan a folder for repositories; create a new one. Open repositories
 are tabs, and they come back when you start ThunderGit again.
 
@@ -72,11 +72,15 @@ are tabs, and they come back when you start ThunderGit again.
 branches or the current one, date or topological order, remote branches on or off, a filter by message, author or hash.
 Select a commit to see its details, files and diffs. Its menu: checkout, new branch or tag here, merge, rebase,
 interactive rebase from here, cherry-pick, revert, reset (soft, mixed, hard), compare with the working copy, copy the
-hash or message, save as a patch, export as a zip.
+hash or message, save as a patch, export as a zip. From a filter or a search, a commit can be shown in the full tree.
+
+**Statistics.** Commits by day of the month or month of the year, by weekday and by hour; and who made them: how many,
+their first and their last. For every branch or the current one, for everyone or one person.
 
 **File status.** Staged and unstaged files, as a list or a tree, with the diff of the one selected. Stage, unstage or
 discard whole files, hunks or single lines (click, Shift+click for a range). Ignore a file, pattern or folder, here or
-only on this machine; stop tracking it; open it in your editor or its folder. The commit area counts the summary's
+only on this machine; stop tracking it; open it in your editor or its folder. The open diff follows what you save in your
+editor. The commit area counts the summary's
 characters and has the recent messages, another author, amend, push afterwards and signing.
 
 <img alt="The file status of a repository: staged and unstaged files, and the diff of README.md with the changed words marked" src="docs/readme/thundergit-status.png" width="100%">

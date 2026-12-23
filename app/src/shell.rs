@@ -1,7 +1,7 @@
 //! The main window: the tab bar (repositories, each open repository, settings), the status
 //! bar, the credentials dialog for git, and everything that is saved between runs.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use thundergit_core::repos::{RepoEntry, Session};
 use thundergit_core::secrets::{Secret, SecretStore};
 use thundergit_core::settings::Settings;
 use thundergit_core::storage::{Storage, StorageCmd, StorageEvt};
-use thundergit_core::{Lang, UiError};
+use thundergit_core::{Lang, UiError, folders};
 use thundergit_git::askpass::{self, Prompt};
 use thundergit_git::cli::Call;
 use thundergit_git::detect::{self, Tools};
@@ -100,6 +100,8 @@ pub struct Shell {
     pub notices: Notices,
     toasts: Toasts,
     pub perf: Perf,
+    /// The window had the keyboard last frame.
+    focused: bool,
     logo: Option<TextureHandle>,
     pub check_updates: bool,
     update_check: Option<oneshot::Receiver<Checked>>,
@@ -179,6 +181,7 @@ impl Shell {
             notices: Notices::default(),
             toasts: Toasts::default(),
             perf: Perf::default(),
+            focused: true,
             logo: load_logo(ctx),
             check_updates: false,
             update_check: None,
@@ -269,6 +272,16 @@ impl Shell {
             more |= self.tabs[i].poll(left, &self.cx.runtime, &self.cx.waker);
         }
         self.tab_outputs();
+        // Back from the editor or the terminal: what is on screen is read again.
+        let focused = ctx.input(|i| i.focused);
+        if focused
+            && !self.focused
+            && let Active::Repo(i) = self.active
+            && let Some(tab) = self.tabs.get(i)
+        {
+            tab.refresh();
+        }
+        self.focused = focused;
         self.auto_fetch();
         let outs = self
             .home
@@ -444,6 +457,7 @@ impl Shell {
 
     fn restore(&mut self, session: Session) {
         self.home.folded = session.folded;
+        self.home.folder_order = session.folder_order;
         let views = session.views.clone();
         for path in &session.tabs {
             if read::is_repo(path) {
@@ -486,6 +500,7 @@ impl Shell {
                 .collect(),
             splits: Default::default(),
             folded: self.home.folded.clone(),
+            folder_order: self.home.folder_order.clone(),
         }
     }
 
@@ -665,9 +680,22 @@ impl Shell {
                     }
                 }
                 HomeOut::SetFolder(paths, folder) => {
+                    let new = !self.repos.iter().any(|r| r.folder == folder);
+                    let mut left = BTreeSet::new();
                     for entry in self.repos.iter_mut().filter(|r| paths.contains(&r.path)) {
-                        entry.folder.clone_from(&folder);
+                        left.insert(std::mem::replace(&mut entry.folder, folder.clone()));
                         changed = true;
+                    }
+                    // Everything in a folder moved to a new one: it was renamed.
+                    if let Some(old) = left.pop_first()
+                        && left.is_empty()
+                        && new
+                        && !self.repos.iter().any(|r| r.folder == old)
+                    {
+                        folders::rename(&mut self.home.folder_order, &old, &folder);
+                        if self.home.folded.remove(&old) {
+                            self.home.folded.insert(folder);
+                        }
                     }
                 }
                 HomeOut::Error(error) => self.notices.error(error),
@@ -1088,7 +1116,7 @@ impl Shell {
                 }
             }
         }
-        if let Some(out) = self.home.edit_dialog(ctx) {
+        if let Some(out) = self.home.edit_dialog(ctx, &self.repos) {
             self.home_outputs(vec![out]);
         }
         self.prompt_dialog(ctx);
@@ -1398,7 +1426,7 @@ const SHORTCUTS: &[(&str, thundergit_core::Text)] = &[
     ("Ctrl+Enter", i18n::SHORTCUT_COMMIT),
     ("Ctrl+Shift+C", i18n::SHORTCUT_COMMIT_VIEW),
     ("F5", i18n::SHORTCUT_REFRESH),
-    ("Ctrl+1 / 2 / 3", i18n::SHORTCUT_VIEWS),
+    ("Ctrl+1 / 2 / 3 / 4", i18n::SHORTCUT_VIEWS),
     ("Ctrl+Shift+L", i18n::SHORTCUT_PULL),
     ("Ctrl+Shift+P", i18n::SHORTCUT_PUSH),
     ("Ctrl+Shift+F", i18n::SHORTCUT_FETCH),
@@ -1916,6 +1944,205 @@ mod tests {
         h.get_by_label(tr(i18n::UNFOLD_ALL)).click();
         h.run_steps(3);
         assert!(h.query_by_label("three").is_some());
+    }
+
+    fn drag(h: &mut Harness<'_, Option<Shell>>, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for step in 1..=6 {
+            h.hover_at(from.lerp(to, step as f32 / 6.0));
+            h.run_steps(1);
+        }
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+    }
+
+    /// Three repositories in the folders A, B and C.
+    fn in_folders(dir: &Path) -> (Harness<'static, Option<Shell>>, Vec<PathBuf>) {
+        let (mut h, paths) = repo_list(dir, &["one", "three", "two"]);
+        let shell = h.state_mut().as_mut().unwrap();
+        for (path, folder) in paths.iter().zip(["A", "B", "C"]) {
+            shell.home_outputs(vec![HomeOut::SetFolder(vec![path.clone()], folder.into())]);
+        }
+        h.run_steps(3);
+        (h, paths)
+    }
+
+    fn folder_of(h: &Harness<'_, Option<Shell>>, path: &Path) -> String {
+        let shell = h.state().as_ref().unwrap();
+        let repo = shell.repos.iter().find(|r| r.path == path).unwrap();
+        repo.folder.clone()
+    }
+
+    #[test]
+    fn a_repository_is_dragged_to_another_folder_and_out_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = in_folders(dir.path());
+        let from = h.get_by_label("one").rect().center();
+        let to = h.get_by_label("C").rect().center();
+        drag(&mut h, from, to);
+        assert_eq!(folder_of(&h, &paths[0]), "C");
+        // Left where it was, nothing changes.
+        h.run_steps(30);
+        let from = h.get_by_label("three").rect().center();
+        drag(&mut h, from, from + vec2(40.0, 3.0));
+        assert_eq!(folder_of(&h, &paths[1]), "B");
+        // Another one without a folder: dropped on it, it leaves its own.
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.home_outputs(vec![HomeOut::SetFolder(
+            vec![paths[1].clone()],
+            String::new(),
+        )]);
+        h.run_steps(30);
+        let from = h.get_by_label("two").rect().center();
+        let to = h.get_by_label("three").rect().center();
+        drag(&mut h, from, to);
+        assert_eq!(folder_of(&h, &paths[2]), "");
+    }
+
+    #[test]
+    fn folders_are_arranged_by_dragging_and_stay_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = in_folders(dir.path());
+        let from = h.get_by_label("C").rect().center();
+        let to = h.get_by_label("A").rect().center_top();
+        drag(&mut h, from, to);
+        let order = |h: &Harness<'_, Option<Shell>>| {
+            let shell = h.state().as_ref().unwrap();
+            shell.session().folder_order
+        };
+        assert_eq!(order(&h), ["C", "A", "B"]);
+        h.run_steps(30);
+        let top = |h: &Harness<'_, Option<Shell>>, name: &str| h.get_by_label(name).rect().top();
+        assert!(top(&h, "C") < top(&h, "A") && top(&h, "A") < top(&h, "B"));
+        // With another name it stays in its place.
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.home_outputs(vec![HomeOut::SetFolder(vec![paths[2].clone()], "Z".into())]);
+        assert_eq!(order(&h), ["Z", "A", "B"]);
+        // And from the menu.
+        h.run_steps(30);
+        h.get_by_label("Z").click_secondary();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::MOVE_DOWN)).click();
+        h.run_steps(3);
+        assert_eq!(order(&h), ["A", "Z", "B"]);
+    }
+
+    #[test]
+    fn the_folders_there_are_can_be_chosen_with_a_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, paths) = in_folders(dir.path());
+        tick(&mut h, "one");
+        h.get_by_label(tr(i18n::MOVE_TO_FOLDER)).click();
+        h.run_steps(3);
+        h.get_all_by_label("B").last().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(folder_of(&h, &paths[0]), "B");
+        h.run_steps(30);
+        h.get_by_label(tr(i18n::MOVE_TO_FOLDER)).click();
+        h.run_steps(3);
+        h.get_by_label(tr(i18n::OUT_OF_FOLDER)).click();
+        h.run_steps(3);
+        assert_eq!(folder_of(&h, &paths[0]), "");
+    }
+
+    #[test]
+    fn the_open_diff_follows_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "one\n")]);
+        std::fs::write(path.join("a.txt"), "one\ntwo\n").unwrap();
+        let mut h = harness(&dir.path().join("config"));
+        open(&mut h, &path, 1);
+        settle(&mut h, |s| tab(s).status.entries.len() == 1);
+        h.get_by_label(tr(i18n::COMMIT)).click();
+        h.run_steps(3);
+        h.state_mut().as_mut().unwrap().tabs[0].open_changed("a.txt");
+        let shows = |s: &Shell, text: &str| {
+            let diff = tab(s).files.diff.diff.as_ref();
+            diff.is_some_and(|d| format!("{:?}", d.hunks).contains(text))
+        };
+        settle(&mut h, |s| shows(s, "two"));
+        // The file was already modified: the list of files stays the same.
+        std::fs::write(path.join("a.txt"), "one\nthree\n").unwrap();
+        settle(&mut h, |s| shows(s, "three") && !shows(s, "two"));
+    }
+
+    #[test]
+    fn a_commit_found_with_the_filter_is_shown_among_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")];
+        let path = repo(dir.path(), &files);
+        // One that is only in another branch.
+        git(&path, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(path.join("d.txt"), "d\n").unwrap();
+        git(&path, &["add", "-A"]);
+        git(&path, &["commit", "-q", "-m", "Add d.txt"]);
+        git(&path, &["checkout", "-q", "main"]);
+        let mut h = harness(&dir.path().join("config"));
+        open(&mut h, &path, 4);
+        let id = |s: &Shell, name: &str| {
+            let rows = &tab(s).history.rows;
+            rows.iter().find(|r| r.summary.contains(name)).unwrap().id
+        };
+        let (a, d) = {
+            let shell = h.state().as_ref().unwrap();
+            (id(shell, "a.txt"), id(shell, "d.txt"))
+        };
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.tabs[0].history.filter = "a.txt".into();
+        h.run_steps(3);
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.tabs[0].show_commit(a);
+        h.run_steps(3);
+        let shell = h.state().as_ref().unwrap();
+        assert!(tab(shell).history.filter.is_empty());
+        assert_eq!(tab(shell).history.panel.commit, Some(a));
+
+        // With only the current branch on screen, the others come back to show it.
+        let shell = h.state_mut().as_mut().unwrap();
+        shell.tabs[0].only_current_branch();
+        settle(&mut h, |s| tab(s).history.rows.len() == 3);
+        h.state_mut().as_mut().unwrap().tabs[0].show_commit(d);
+        settle(&mut h, |s| {
+            tab(s).history.rows.len() == 4 && tab(s).history.panel.commit == Some(d)
+        });
+    }
+
+    #[test]
+    fn the_statistics_say_who_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        std::fs::write(path.join("c.txt"), "c\n").unwrap();
+        git(&path, &["add", "-A"]);
+        let author = "--author=Someone Else <else@example.com>";
+        git(&path, &["commit", "-q", "-m", "Add c.txt", author]);
+        let mut h = harness(&dir.path().join("config"));
+        open(&mut h, &path, 3);
+        h.set_size(vec2(1400.0, 1500.0));
+        h.get_by_label(tr(i18n::STATISTICS)).click();
+        h.run_steps(3);
+        let limit = Instant::now() + Duration::from_secs(20);
+        while h.query_by_label("Someone Else: 1").is_none() {
+            assert!(Instant::now() < limit, "the statistics didn't arrive");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.get_by_label("Test: 2");
+        // Someone chosen at the top: everything counts only theirs, and the table keeps everyone.
+        assert_eq!(tab(h.state().as_ref().unwrap()).stats.total(), Some(3));
+        h.get_by_label(tr(i18n::EVERYONE)).click();
+        h.run_steps(3);
+        h.get_by_label("Someone Else").click();
+        h.run_steps(3);
+        assert_eq!(tab(h.state().as_ref().unwrap()).stats.total(), Some(1));
+        h.get_by_label("Test: 2");
     }
 
     #[test]

@@ -32,7 +32,7 @@ const TOPICS: &[Topic] = &[
             "ThunderGit trabaja con el git que tienes instalado: todo lo que haces aquí lo ves también en la terminal, y al revés.\n\
              - `Clonar` descarga un repositorio de una URL; `Añadir existente` abre uno que ya tienes; `Buscar en carpeta` busca los que haya dentro de una carpeta. También puedes arrastrar la carpeta a la ventana.\n\
              - Cada repositorio se abre en una pestaña, y al volver a abrir ThunderGit siguen ahí.\n\
-             - A la izquierda están las vistas (estado, historia, búsqueda), las ramas, etiquetas, remotos, stashes y submódulos.",
+             - A la izquierda están las vistas (estado, historia, búsqueda, estadísticas), las ramas, etiquetas, remotos, stashes y submódulos.",
             "ThunderGit treballa amb el git que tens instal·lat: tot el que fas aquí ho veus també a la terminal, i al revés.\n\
              - `Clona` descarrega un repositori d'una URL; `Afegeix-ne un d'existent` n'obre un que ja tens; `Cerca en una carpeta` cerca els que hi hagi dins d'una carpeta. També pots arrossegar la carpeta a la finestra.\n\
              - Cada repositori s'obre en una pestanya, i en tornar a obrir ThunderGit encara hi són.\n\
@@ -40,7 +40,7 @@ const TOPICS: &[Topic] = &[
             "ThunderGit works with the git you have installed: whatever you do here you also see in the terminal, and the other way round.\n\
              - `Clone` downloads a repository from a URL; `Add existing` opens one you already have; `Scan folder` looks for the ones inside a folder. You can also drop the folder on the window.\n\
              - Each repository opens in a tab, and they are still there when you open ThunderGit again.\n\
-             - On the left are the views (status, history, search), the branches, tags, remotes, stashes and submodules.",
+             - On the left are the views (status, history, search, statistics), the branches, tags, remotes, stashes and submodules.",
         ),
     ),
     topic(
@@ -52,14 +52,17 @@ const TOPICS: &[Topic] = &[
         Text::new(
             "Muestra la rama de cada uno, si tiene cambios y cuántos commits le faltan por subir o bajar.\n\
              - Agrúpalos en carpetas y pliégalas una a una o todas a la vez.\n\
+             - Arrastra un repositorio a otra carpeta, o una carpeta más arriba o más abajo, para ponerlos en el orden que quieras. El clic derecho hace lo mismo sin arrastrar.\n\
              - Elige varios con su casilla, Ctrl+Clic o Mayús+Clic para abrirlos, moverlos o quitarlos de la lista. Quitarlos no borra nada del disco.\n\
              - La pestaña Remotos lista los de tus cuentas de GitHub y GitLab para clonarlos.",
             "Mostra la branca de cadascun, si té canvis i quants commits li falten per pujar o baixar.\n\
              - Agrupa'ls en carpetes i plega-les una a una o totes alhora.\n\
+             - Arrossega un repositori a una altra carpeta, o una carpeta més amunt o més avall, per posar-los en l'ordre que vulguis. El clic dret fa el mateix sense arrossegar.\n\
              - Tria'n diversos amb la casella, Ctrl+Clic o Maj+Clic per obrir-los, moure'ls o treure'ls de la llista. Treure'ls no esborra res del disc.\n\
              - La pestanya Remots llista els dels teus comptes de GitHub i GitLab per clonar-los.",
             "Shows each one's branch, whether it has changes and how many commits it is ahead or behind.\n\
              - Group them in folders and fold them one by one or all at once.\n\
+             - Drag a repository to another folder, or a folder further up or down, to put them in the order you like. A right click does the same without dragging.\n\
              - Choose several with their box, Ctrl+Click or Shift+Click to open them, move them or take them off the list. That deletes nothing from the disk.\n\
              - The Remote tab lists the ones of your GitHub and GitLab accounts to clone them.",
         ),
@@ -73,16 +76,19 @@ const TOPICS: &[Topic] = &[
         Text::new(
             "Un commit guarda solo lo que has preparado (staged). Los archivos cambiados están en una lista y los preparados en otra.\n\
              - Marca un archivo, o pulsa Espacio, para prepararlo. En el diff puedes preparar un bloque o líneas sueltas (clic, y Mayús+clic para un rango).\n\
+             - El diff abierto se actualiza solo cuando guardas el archivo en tu editor.\n\
              - Descartar borra tus cambios y no se puede deshacer: por eso pide confirmación.\n\
              - Escribe el mensaje y pulsa Ctrl+Enter. `Corregir el último commit` (amend) lo rehace en vez de crear otro.\n\
              - El clic derecho en un archivo permite ignorarlo, dejar de seguirlo o abrirlo.",
             "Un commit desa només el que has preparat (staged). Els fitxers canviats són en una llista i els preparats en una altra.\n\
              - Marca un fitxer, o prem Espai, per preparar-lo. Al diff pots preparar un bloc o línies soltes (clic, i Maj+clic per a un interval).\n\
+             - El diff obert s'actualitza sol quan deses el fitxer al teu editor.\n\
              - Descartar esborra els teus canvis i no es pot desfer: per això demana confirmació.\n\
              - Escriu el missatge i prem Ctrl+Enter. `Esmena l'últim commit` (amend) el refà en comptes de crear-ne un altre.\n\
              - El clic dret en un fitxer permet ignorar-lo, deixar de seguir-lo o obrir-lo.",
             "A commit keeps only what you have staged. Changed files are in one list and staged ones in another.\n\
              - Tick a file, or press Space, to stage it. In the diff you can stage a hunk or single lines (click, and Shift+click for a range).\n\
+             - The open diff updates by itself when you save the file in your editor.\n\
              - Discarding deletes your changes and can't be undone: that is why it asks first.\n\
              - Write the message and press Ctrl+Enter. `Amend last commit` remakes it instead of creating another.\n\
              - A right click on a file lets you ignore it, stop tracking it or open it.",
@@ -95,17 +101,40 @@ const TOPICS: &[Topic] = &[
              - Arriba eliges todas las ramas o solo la actual, el orden y si se ven las remotas; el filtro busca por mensaje, autor o hash sin distinguir mayúsculas ni tildes.\n\
              - Al elegir un commit ves sus archivos y sus cambios.\n\
              - El clic derecho en un commit tiene crear rama o etiqueta, cherry-pick, revert, reset, comparar, guardar como parche y exportar en zip.\n\
-             - La vista Búsqueda mira toda la historia, también dentro del contenido de los archivos.",
+             - La vista Búsqueda mira toda la historia, también dentro del contenido de los archivos.\n\
+             - Con un commit encontrado, clic derecho › `Ver en el árbol completo` lo enseña en su sitio, entre los demás.",
             "Cada punt és un commit; les línies de colors són les branques i on se separen o s'ajunten.\n\
              - A dalt tries totes les branques o només l'actual, l'ordre i si es veuen les remotes; el filtre cerca per missatge, autor o hash sense distingir majúscules ni accents.\n\
              - En triar un commit en veus els fitxers i els canvis.\n\
              - El clic dret en un commit té crear branca o etiqueta, cherry-pick, revert, reset, comparar, desar com a pedaç i exportar en zip.\n\
-             - La vista Cerca mira tota la història, també dins del contingut dels fitxers.",
+             - La vista Cerca mira tota la història, també dins del contingut dels fitxers.\n\
+             - Amb un commit trobat, clic dret › `Mostra a l'arbre complet` l'ensenya al seu lloc, entre els altres.",
             "Each dot is a commit; the coloured lines are the branches and where they part or join.\n\
              - At the top you choose every branch or only the current one, the order and whether remote ones are shown; the filter looks for a message, author or hash, ignoring capitals and accents.\n\
              - Choosing a commit shows its files and changes.\n\
              - A right click on a commit has create branch or tag, cherry-pick, revert, reset, compare, save as a patch and export as a zip.\n\
-             - The Search view looks through the whole history, inside the content of the files too.",
+             - The Search view looks through the whole history, inside the content of the files too.\n\
+             - With a commit found, right click › `Show in the full tree` shows it in its place, among the others.",
+        ),
+    ),
+    topic(
+        Text::new("Estadísticas", "Estadístiques", "Statistics"),
+        Text::new(
+            "Quién ha hecho commits y cuándo, en todas las ramas o solo en la actual.\n\
+             - Las barras son los commits de cada día del mes, o de cada mes del año; con las flechas cambias de periodo.\n\
+             - También los verás por día de la semana y por hora, según el reloj de quien hizo el commit.\n\
+             - La tabla tiene los commits de cada persona, el primero y el último. Con el selector de arriba, o con un clic en alguien, todas las gráficas pasan a ser solo de esa persona.\n\
+             - Los correos distintos con el mismo nombre se cuentan como la misma persona.",
+            "Qui ha fet commits i quan, en totes les branques o només en l'actual.\n\
+             - Les barres són els commits de cada dia del mes, o de cada mes de l'any; amb les fletxes canvies de període.\n\
+             - També els veuràs per dia de la setmana i per hora, segons el rellotge de qui va fer el commit.\n\
+             - La taula té els commits de cada persona, el primer i l'últim. Amb el selector de dalt, o amb un clic en algú, totes les gràfiques passen a ser només d'aquella persona.\n\
+             - Els correus diferents amb el mateix nom es compten com la mateixa persona.",
+            "Who committed and when, in every branch or only in the current one.\n\
+             - The bars are the commits of each day of the month, or of each month of the year; the arrows change the period.\n\
+             - They are also shown by day of the week and by hour, by the clock of whoever committed.\n\
+             - The table has each person's commits, the first and the last. With the selector at the top, or a click on someone, every chart becomes only theirs.\n\
+             - Different emails with the same name are counted as the same person.",
         ),
     ),
     topic(

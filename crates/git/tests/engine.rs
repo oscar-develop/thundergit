@@ -567,6 +567,10 @@ fn stash_and_stage_by_line() {
         let stashes = read::stashes(&git(), p).await.unwrap();
         assert_eq!(stashes.len(), 1);
         assert!(stashes[0].message.contains("wip"));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(now.as_secs().abs_diff(stashes[0].time.unsigned_abs()) < 600);
         // A plain pop does not bring back what was staged: the index is HEAD again.
         op(
             p,

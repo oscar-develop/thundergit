@@ -19,6 +19,7 @@ pub mod ops;
 pub mod progress;
 pub mod read;
 pub mod session;
+pub mod stats;
 pub mod status;
 pub mod watch;
 

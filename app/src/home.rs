@@ -10,12 +10,12 @@ use eframe::egui::{
     self, Align, Id, Layout, ProgressBar, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, pos2,
     vec2,
 };
-use thundergit_core::UiError;
 use thundergit_core::link::Waker;
 use thundergit_core::repos::RepoEntry;
 use thundergit_core::search::fold;
 use thundergit_core::secrets::SecretStore;
 use thundergit_core::settings::Settings;
+use thundergit_core::{UiError, folders};
 use thundergit_git::cli::{Call, OnProgress};
 use thundergit_git::ops::{self, CloneOptions};
 use thundergit_git::progress::Progress;
@@ -27,8 +27,9 @@ use crate::i18n::{self, tr};
 use crate::integrations::Services;
 use crate::remote_repos::{RemoteOut, RemoteRepos};
 use crate::system;
-use crate::theme::{self, dialog, palette};
+use crate::theme::{self, Palette, dialog, palette};
 use crate::widgets::controls;
+use crate::widgets::drag::{self, Carry, Phase};
 use crate::widgets::icons;
 use crate::widgets::list::line_job;
 
@@ -107,6 +108,33 @@ enum Task {
     Remove,
 }
 
+/// What is in the air while the mouse drags it.
+enum Carried {
+    Repos(Vec<PathBuf>),
+    Folder(String),
+}
+
+/// What the menu of a folder asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderTask {
+    Rename,
+    Up,
+    Down,
+}
+
+/// How a row looks besides its data.
+#[derive(Clone, Copy, Default)]
+struct RowLook {
+    selected: bool,
+    is_open: bool,
+    /// From 0 to 1, with the mouse over it.
+    hot: f32,
+    /// From 0 to 1, its box.
+    ticked: f32,
+    tick_hovered: bool,
+    tick_focused: bool,
+}
+
 /// A fetch or a pull of the chosen repositories.
 struct Batch {
     title: &'static str,
@@ -128,6 +156,9 @@ pub struct Home {
     batch: Option<Batch>,
     /// Collapsed folders, kept between sessions.
     pub folded: BTreeSet<String>,
+    /// The folders as the user arranged them, kept between sessions.
+    pub folder_order: Vec<String>,
+    carry: Option<Carry<Carried>>,
     pub clone: Option<CloneForm>,
     pub init: Option<InitForm>,
     picking: Option<(Picking, oneshot::Receiver<Option<PathBuf>>)>,
@@ -502,17 +533,20 @@ impl Home {
         folder: &str,
         items: &[&RepoEntry],
         filtering: bool,
-    ) -> bool {
+    ) -> (bool, Option<FolderTask>) {
         let p = palette(ui);
         let unfolded = filtering || !self.folded.contains(folder);
         ui.add_space(4.0);
-        // What the filter finds is always in sight: there is nothing to collapse meanwhile.
+        // What the filter finds is always in sight: there is nothing to collapse or arrange
+        // meanwhile.
         let sense = if filtering {
             Sense::hover()
         } else {
-            Sense::click()
+            Sense::click_and_drag()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), sense);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let id = folder_id(folder);
+        let response = ui.interact(rect, id, sense);
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, !filtering, unfolded, folder)
         });
@@ -538,8 +572,34 @@ impl Home {
         } else if response.clicked() && !self.folded.remove(folder) {
             self.folded.insert(folder.to_owned());
         }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let what = Carried::Folder(folder.to_owned());
+            self.carry = Some(Carry::new(ui, &response, what));
+        }
+        let mut task = None;
+        if !filtering {
+            controls::context_menu(&response, |ui| {
+                for (text, t) in [
+                    (i18n::FOLDER_RENAME, FolderTask::Rename),
+                    (i18n::MOVE_UP, FolderTask::Up),
+                    (i18n::MOVE_DOWN, FolderTask::Down),
+                ] {
+                    if ui.button(tr(text)).clicked() {
+                        task = Some(t);
+                        ui.close();
+                    }
+                }
+            });
+        }
 
-        let painter = ui.painter();
+        let mut painter = ui.painter().clone();
+        let carried =
+            matches!(&self.carry, Some(c) if matches!(&c.what, Carried::Folder(f) if f == folder));
+        if carried {
+            painter.set_opacity(drag::LEFT_BEHIND);
+        }
+        let painter = &painter;
+        let rect = drag::glide(ui, id, rect);
         let y = rect.center().y;
         if (response.hovered() && !filtering) || response.has_focus() {
             painter.rect_filled(rect, 8.0, p.raised);
@@ -598,7 +658,132 @@ impl Home {
             theme::small(),
             p.muted,
         );
-        unfolded
+        (unfolded, task)
+    }
+
+    /// Follows what is being dragged and, when it is dropped, does it. `zones` are the groups in
+    /// sight, with the whole place of each one.
+    fn drag_over(
+        &mut self,
+        ui: &mut Ui,
+        repos: &[RepoEntry],
+        zones: &mut Vec<(String, Rect)>,
+        out: &mut Vec<HomeOut>,
+    ) {
+        let Some(carry) = &self.carry else { return };
+        let ctx = ui.ctx().clone();
+        let phase = drag::phase(&ctx);
+        let card = carry.rect(&ctx);
+        let (Some(at), Some(pointer)) = (card, ctx.pointer_latest_pos()) else {
+            self.carry = None;
+            return;
+        };
+        if phase == Phase::Cancelled {
+            self.carry = None;
+            return;
+        }
+        drag::edge_scroll(ui);
+        match &carry.what {
+            Carried::Repos(paths) => {
+                let moving: Vec<&RepoEntry> =
+                    repos.iter().filter(|r| paths.contains(&r.path)).collect();
+                // Out of the folders, when nothing in sight is.
+                if moving.iter().any(|r| !r.folder.is_empty())
+                    && !zones.iter().any(|(f, _)| f.is_empty())
+                {
+                    let strip = drag::no_folder_strip(ui, tr(i18n::DROP_NO_FOLDER));
+                    zones.push((String::new(), strip));
+                }
+                let target = zones
+                    .iter()
+                    .find(|(_, r)| r.y_range().contains(pointer.y))
+                    .filter(|(f, _)| moving.iter().any(|r| r.folder != *f));
+                if let Some((folder, rect)) = target {
+                    if phase == Phase::Dropped {
+                        out.push(HomeOut::SetFolder(paths.clone(), folder.clone()));
+                    } else {
+                        drag::mark_group(ui, *rect);
+                    }
+                }
+                if phase == Phase::Dropped {
+                    for path in paths {
+                        drag::land(ui, repo_id(path), at);
+                    }
+                } else if let Some(first) = moving.first() {
+                    let look = RowLook {
+                        hot: 1.0,
+                        ..RowLook::default()
+                    };
+                    let several = (moving.len() > 1).then(|| {
+                        i18n::count(moving.len(), i18n::REPOSITORY_ONE, i18n::REPOSITORY_MANY)
+                    });
+                    let p = palette(ui);
+                    drag::card(ui, at, |painter, rect| {
+                        self.paint_row(painter, rect, first, look, several.as_deref(), p);
+                    });
+                }
+            }
+            Carried::Folder(name) => {
+                let folders: Vec<(&str, Rect)> = zones
+                    .iter()
+                    .filter(|(f, _)| !f.is_empty())
+                    .map(|(f, r)| (f.as_str(), *r))
+                    .collect();
+                let rects: Vec<Rect> = folders.iter().map(|(_, r)| *r).collect();
+                let from = folders.iter().position(|(f, _)| f == name);
+                let gap = drag::gap(&rects, pointer.y);
+                let moves = from.is_some_and(|from| gap != from && gap != from + 1);
+                if phase == Phase::Dropped {
+                    drag::land(ui, folder_id(name), at);
+                    if moves && let Some((target, _)) = folders.get(gap.saturating_sub(1)) {
+                        let (name, target) = (name.clone(), (*target).to_owned());
+                        self.arrange(repos, &name, &target, gap > 0);
+                    }
+                } else {
+                    if moves {
+                        drag::mark_gap(ui, &rects, gap);
+                    }
+                    let p = palette(ui);
+                    drag::card(ui, at, |painter, rect| {
+                        paint_folder_card(painter, rect, name, p)
+                    });
+                }
+            }
+        }
+        if phase == Phase::Dropped {
+            self.carry = None;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Every folder there is, as the list shows them.
+    fn all_folders(&self, repos: &[RepoEntry]) -> Vec<String> {
+        let names = repos.iter().map(|r| r.folder.as_str());
+        let names = folders::ordered(names, &self.folder_order);
+        names.into_iter().map(str::to_owned).collect()
+    }
+
+    fn arrange(&mut self, repos: &[RepoEntry], name: &str, target: &str, after: bool) {
+        let all = self.all_folders(repos);
+        folders::place(&mut self.folder_order, &all, name, target, after);
+    }
+
+    fn folder_task(&mut self, repos: &[RepoEntry], name: &str, task: FolderTask) {
+        let all = self.all_folders(repos);
+        let at = all.iter().position(|f| f == name);
+        let beside = match task {
+            FolderTask::Rename => {
+                let inside = repos.iter().filter(|r| r.folder == name);
+                let paths = inside.map(|r| r.path.clone()).collect();
+                self.editing = Some((paths, name.to_owned(), true));
+                return;
+            }
+            FolderTask::Up => at.and_then(|i| i.checked_sub(1)),
+            FolderTask::Down => at.map(|i| i + 1),
+        };
+        if let Some(target) = beside.and_then(|i| all.get(i)) {
+            self.arrange(repos, name, target, task == FolderTask::Down);
+        }
     }
 
     /// The strip over the list: the box that chooses everything and what can be done with the
@@ -831,10 +1016,11 @@ impl Home {
                     return;
                 }
                 let needle = fold(self.filter.trim());
-                let mut folders: Vec<&str> = repos.iter().map(|r| r.folder.as_str()).collect();
-                folders.sort_unstable();
-                folders.dedup();
+                let names = repos.iter().map(|r| r.folder.as_str());
+                let mut folders = folders::ordered(names, &self.folder_order);
                 self.folded.retain(|f| folders.contains(&f.as_str()));
+                // Those without a folder go first.
+                folders.insert(0, "");
                 let filtering = !needle.is_empty();
                 // The button that collapses them all: not while the filter shows everything.
                 let foldable: Vec<&str> = folders
@@ -880,13 +1066,18 @@ impl Home {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let mut zones: Vec<(String, Rect)> = Vec::new();
+                        let mut folder_task = None;
                         for (folder, items) in groups {
-                            if !folder.is_empty()
-                                && !self.folder_header(ui, folder, &items, filtering)
-                            {
-                                continue;
+                            let top = ui.cursor().min;
+                            let mut unfolded = true;
+                            if !folder.is_empty() {
+                                let (open, task) =
+                                    self.folder_header(ui, folder, &items, filtering);
+                                unfolded = open;
+                                folder_task = folder_task.or(task.map(|t| (folder, t)));
                             }
-                            for entry in items {
+                            for entry in items.iter().copied().filter(|_| unfolded) {
                                 let is_open = open.contains(&entry.path);
                                 let (response, tick) = self.row(ui, entry, is_open);
                                 let mods = ui.input(|i| i.modifiers);
@@ -905,6 +1096,15 @@ impl Home {
                                     out.push(HomeOut::Open(entry.path.clone()));
                                 }
                                 let several = chosen.len() > 1 && self.picked.contains(&entry.path);
+                                if response.drag_started_by(egui::PointerButton::Primary) {
+                                    let paths = if several {
+                                        chosen.iter().map(|r| r.path.clone()).collect()
+                                    } else {
+                                        vec![entry.path.clone()]
+                                    };
+                                    let what = Carried::Repos(paths);
+                                    self.carry = Some(Carry::new(ui, &response, what));
+                                }
                                 let targets = || {
                                     if several { chosen.clone() } else { vec![entry] }
                                 };
@@ -976,7 +1176,13 @@ impl Home {
                                     item(ui, tr(i18n::REMOVE_FROM_LIST), Task::Remove);
                                 });
                             }
+                            let end = pos2(ui.max_rect().right(), ui.min_rect().bottom() + 2.0);
+                            zones.push((folder.to_owned(), Rect::from_min_max(top, end)));
                         }
+                        if let Some((folder, t)) = folder_task {
+                            self.folder_task(repos, folder, t);
+                        }
+                        self.drag_over(ui, repos, &mut zones, &mut out);
                     });
                 if let Some((task, repos)) = task {
                     self.start(task, repos, git, cx, &mut out);
@@ -994,8 +1200,10 @@ impl Home {
         is_open: bool,
     ) -> (egui::Response, egui::Response) {
         let p = palette(ui);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        // Its own id, not the one of its place: it is the same row wherever it goes.
+        let id = repo_id(&entry.path);
+        let response = ui.interact(rect, id, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name));
         let selected = self.picked.contains(&entry.path);
         // Easier to hit than what is painted: the whole left end of the row.
@@ -1008,11 +1216,39 @@ impl Home {
         let over = response.hovered() || tick.hovered();
         let hot = ui.ctx().animate_bool_with_time(response.id, over, 0.1);
         let ticked = ui.ctx().animate_bool_with_time(tick.id, selected, 0.1);
-        let painter = ui.painter();
-        let (fill, border) = if selected {
+        let mut painter = ui.painter().clone();
+        if let Some(Carried::Repos(paths)) = self.carry.as_ref().map(|c| &c.what)
+            && paths.contains(&entry.path)
+        {
+            painter.set_opacity(drag::LEFT_BEHIND);
+        }
+        let look = RowLook {
+            selected,
+            is_open,
+            hot,
+            ticked,
+            tick_hovered: tick.hovered(),
+            tick_focused: tick.has_focus(),
+        };
+        self.paint_row(&painter, drag::glide(ui, id, rect), entry, look, None, p);
+        (response, tick)
+    }
+
+    /// Paints a repository. `instead` takes the place of its name, for a card that carries
+    /// several.
+    fn paint_row(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        entry: &RepoEntry,
+        look: RowLook,
+        instead: Option<&str>,
+        p: &Palette,
+    ) {
+        let (fill, border) = if look.selected {
             (p.selection, p.accent.gamma_multiply(0.7))
         } else {
-            (p.panel.lerp_to_gamma(p.raised, hot), p.line)
+            (p.panel.lerp_to_gamma(p.raised, look.hot), p.line)
         };
         painter.rect(
             rect,
@@ -1023,8 +1259,8 @@ impl Home {
         );
         let tick_at =
             Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(16.0, 16.0));
-        controls::paint_check(painter, tick_at, ticked, tick.hovered(), p);
-        if tick.has_focus() {
+        controls::paint_check(painter, tick_at, look.ticked, look.tick_hovered, p);
+        if look.tick_focused {
             painter.rect_stroke(
                 tick_at.expand(3.0),
                 6.0,
@@ -1038,7 +1274,7 @@ impl Home {
             Rect::from_center_size(pos2(rect.left() + 62.0, rect.center().y), vec2(36.0, 36.0));
         painter.rect_filled(tile, 9.0, tint.gamma_multiply(0.16));
         icons::paint(painter, tile.shrink(8.5), &icons::REPO, tint);
-        if is_open {
+        if look.is_open {
             painter.circle(
                 tile.right_top() + vec2(-2.0, 2.0),
                 4.5,
@@ -1050,7 +1286,9 @@ impl Home {
         // The state on the right, first: the name takes what it leaves.
         let y = rect.center().y;
         let mut right = rect.right() - 16.0;
-        if let Some(s) = self.summaries.get(&entry.path) {
+        if let Some(s) = self.summaries.get(&entry.path)
+            && instead.is_none()
+        {
             let mut pill = |text: &str, color: egui::Color32| {
                 let fill = color.gamma_multiply(0.16);
                 right = controls::paint_pill(painter, pos2(right, y), text, color, fill) - 6.0;
@@ -1080,18 +1318,17 @@ impl Home {
         }
         let x = tile.right() + 14.0;
         let width = (right - x - 12.0).max(40.0);
-        let name = painter.layout_job(line_job(&entry.name, theme::semibold(14.5), p.ink, width));
-        let path = painter.layout_job(line_job(
-            &entry.path.display().to_string(),
-            theme::small(),
-            p.muted,
-            width,
-        ));
+        let shown = instead.unwrap_or(&entry.name);
+        let name = painter.layout_job(line_job(shown, theme::semibold(14.5), p.ink, width));
+        let path = match instead {
+            Some(_) => format!("{}…", entry.name),
+            None => entry.path.display().to_string(),
+        };
+        let path = painter.layout_job(line_job(&path, theme::small(), p.muted, width));
         let top = y - (name.size().y + path.size().y + 1.0) / 2.0;
         let path_y = top + name.size().y + 1.0;
         painter.galley(pos2(x, top), name, p.ink);
         painter.galley(pos2(x, path_y), path, p.muted);
-        (response, tick)
     }
 
     /// Asks for a repository's name, the one shown in the list and in its tab (also from the
@@ -1102,12 +1339,13 @@ impl Home {
 
     /// The dialog to rename a repository or move it to a group. The shell shows it on every
     /// screen, since a tab can open it too.
-    pub fn edit_dialog(&mut self, ctx: &egui::Context) -> Option<HomeOut> {
+    pub fn edit_dialog(&mut self, ctx: &egui::Context, repos: &[RepoEntry]) -> Option<HomeOut> {
+        let folders = self.all_folders(repos);
         let (paths, value, folder) = self.editing.as_mut()?;
         let mut close = false;
         let mut save = false;
         let title = if *folder {
-            tr(i18n::MOVE_TO_FOLDER)
+            tr(i18n::FOLDER)
         } else {
             tr(i18n::RENAME)
         };
@@ -1118,7 +1356,7 @@ impl Home {
             let response = ui.add(
                 TextEdit::singleline(value)
                     .desired_width(f32::INFINITY)
-                    .hint_text(if *folder { tr(i18n::NO_FOLDER) } else { "" }),
+                    .hint_text(if *folder { tr(i18n::NEW_FOLDER) } else { "" }),
             );
             // Enter is read before asking for the focus again, which would hide that it was lost.
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1135,6 +1373,32 @@ impl Home {
                 ui.add_space(4.0);
                 let count = i18n::count(paths.len(), i18n::REPOSITORY_ONE, i18n::REPOSITORY_MANY);
                 ui.label(RichText::new(count).small().weak());
+            }
+            // The ones there are, to choose with a click instead of typing.
+            if *folder && !folders.is_empty() {
+                ui.add_space(8.0);
+                let p = palette(ui);
+                ui.label(RichText::new(tr(i18n::FOLDERS)).small().color(p.muted));
+                ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let inside = |f: &str| {
+                        let mut all = paths.iter();
+                        all.all(|p| repos.iter().any(|r| &r.path == p && r.folder == f))
+                    };
+                    for name in &folders {
+                        if controls::nav_item(ui, &icons::FOLDER, name, inside(name)).clicked() {
+                            value.clone_from(name);
+                            save = true;
+                        }
+                    }
+                    if !inside("")
+                        && controls::nav_item(ui, &icons::CLOSE, tr(i18n::OUT_OF_FOLDER), false)
+                            .clicked()
+                    {
+                        value.clear();
+                        save = true;
+                    }
+                });
             }
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1520,6 +1784,30 @@ impl Home {
         }
         let _ = Id::NULL;
     }
+}
+
+fn repo_id(path: &Path) -> Id {
+    Id::unique(("repo-row", path))
+}
+
+fn folder_id(name: &str) -> Id {
+    Id::unique(("repo-folder", name))
+}
+
+/// A folder in the air.
+fn paint_folder_card(painter: &egui::Painter, rect: Rect, name: &str, p: &Palette) {
+    let line = egui::Stroke::new(1.0, p.line);
+    painter.rect(rect, 8.0, p.raised, line, egui::StrokeKind::Inside);
+    let y = rect.center().y;
+    let icon = Rect::from_center_size(pos2(rect.left() + 73.0, y), vec2(16.0, 16.0));
+    icons::paint(painter, icon, &icons::FOLDER, p.accent_ink);
+    let width = rect.width() - 110.0;
+    let name = painter.layout_job(line_job(name, theme::semibold(13.5), p.ink, width));
+    painter.galley(
+        pos2(rect.left() + 88.0, y - name.size().y / 2.0),
+        name,
+        p.ink,
+    );
 }
 
 /// Branch, changes and ahead/behind of one repository, as cheaply as git can tell.

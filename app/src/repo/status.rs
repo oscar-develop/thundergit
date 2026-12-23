@@ -120,6 +120,10 @@ impl FileStatus {
     /// A new status arrived: the lists are rebuilt and the open diff is read again.
     pub fn update(&mut self, status: &Status, link: &UiLink<RepoCmd, RepoEvt>) {
         if self.raw == status.entries && self.built.is_some() {
+            // The same files with changes, but the open one may have other changes now.
+            if self.selected.is_some() {
+                self.diff.reload(link);
+            }
             return;
         }
         self.raw = status.entries.clone();
@@ -244,6 +248,17 @@ impl FileStatus {
             .collect();
         self.staged_rows = rows(&self.entries, &staged, tree, &self.collapsed, "s:");
         self.unstaged_rows = rows(&self.entries, &unstaged, tree, &self.collapsed, "u:");
+    }
+
+    #[cfg(test)]
+    pub fn open_changed(&mut self, path: &str, link: &UiLink<RepoCmd, RepoEvt>) {
+        let entry = self.entries.iter().find(|e| e.path == path).cloned();
+        self.open(
+            Side::Unstaged,
+            &entry.unwrap(),
+            link,
+            DiffOptions::default(),
+        );
     }
 
     fn open(

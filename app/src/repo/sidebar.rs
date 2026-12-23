@@ -9,7 +9,7 @@ use eframe::egui::{
 use thundergit_git::model::{Branch, RemoteBranch};
 use thundergit_git::ops::Op;
 
-use super::{Action, Data, View, dialogs};
+use super::{Action, Data, View, dialogs, when};
 use crate::hosting::WebRepo;
 use crate::i18n::{self, tr};
 use crate::theme::{self, palette};
@@ -33,6 +33,8 @@ struct Item<'a> {
     selected: bool,
     strong: bool,
     folder: Option<bool>,
+    /// A second line, smaller.
+    detail: Option<String>,
 }
 
 impl<'a> Item<'a> {
@@ -45,13 +47,16 @@ impl<'a> Item<'a> {
             selected: false,
             strong: false,
             folder: None,
+            detail: None,
         }
     }
 }
 
 fn item(ui: &mut Ui, it: &Item<'_>) -> Response {
     let p = palette(ui);
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let height = if it.detail.is_some() { 41.0 } else { ROW };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::Button, true, it.selected, it.text));
     let painter = ui.painter();
     if it.selected {
@@ -103,7 +108,16 @@ fn item(ui: &mut Ui, it: &Item<'_>) -> Response {
     let color = if it.strong { p.accent_ink } else { p.ink };
     let job = crate::widgets::list::line_job(it.text, font, color, (right - x).max(10.0));
     let galley = painter.layout_job(job);
-    painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
+    let Some(detail) = &it.detail else {
+        painter.galley(pos2(x, y - galley.size().y / 2.0), galley, color);
+        return response;
+    };
+    let job = crate::widgets::list::line_job(detail, theme::small(), p.muted, right - x);
+    let detail = painter.layout_job(job);
+    let top = y - (galley.size().y + detail.size().y) / 2.0;
+    let below = top + galley.size().y;
+    painter.galley(pos2(x, top), galley, color);
+    painter.galley(pos2(x, below), detail, p.muted);
     response
 }
 
@@ -199,7 +213,7 @@ impl Sidebar {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // Workspace.
-                let (open, _) = self.section(ui, "workspace", tr(i18n::WORKSPACE), 3, None);
+                let (open, _) = self.section(ui, "workspace", tr(i18n::WORKSPACE), 4, None);
                 if open {
                     let changes = data.status.entries.len();
                     let rows = [
@@ -211,6 +225,7 @@ impl Sidebar {
                         ),
                         (View::History, &icons::HISTORY, tr(i18n::HISTORY), None),
                         (View::Search, &icons::SEARCH, tr(i18n::SEARCH), None),
+                        (View::Stats, &icons::STATS, tr(i18n::STATISTICS), None),
                     ];
                     for (target, icon, name, badge) in rows {
                         let it = Item {
@@ -347,7 +362,11 @@ impl Sidebar {
                 if open {
                     for stash in &data.refs.stashes {
                         let text = format!("{}: {}", stash.index, stash.message);
-                        let response = item(ui, &Item::new(0, Some(&icons::STASH), &text));
+                        let it = Item {
+                            detail: Some(when(stash.time)),
+                            ..Item::new(0, Some(&icons::STASH), &text)
+                        };
+                        let response = item(ui, &it).on_hover_text(&stash.message);
                         if response.clicked() {
                             acts.push(Action::Inspect(stash.id));
                         }

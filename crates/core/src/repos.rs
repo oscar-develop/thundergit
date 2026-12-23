@@ -61,6 +61,8 @@ pub struct Session {
     pub splits: BTreeMap<String, f32>,
     /// Folders of the repository list left collapsed.
     pub folded: BTreeSet<String>,
+    /// The folders of the list as the user arranged them.
+    pub folder_order: Vec<String>,
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub mod diff_view;
 pub mod history;
 pub mod search;
 pub mod sidebar;
+pub mod stats;
 pub mod status;
 
 use std::collections::{HashMap, HashSet};
@@ -48,6 +49,7 @@ pub enum View {
     Status,
     History,
     Search,
+    Stats,
 }
 
 impl View {
@@ -56,6 +58,7 @@ impl View {
             Self::Status => "status",
             Self::History => "history",
             Self::Search => "search",
+            Self::Stats => "stats",
         }
     }
 
@@ -64,6 +67,7 @@ impl View {
             "status" => Some(Self::Status),
             "history" => Some(Self::History),
             "search" => Some(Self::Search),
+            "stats" => Some(Self::Stats),
             _ => None,
         }
     }
@@ -209,6 +213,7 @@ pub struct RepoTab {
     pub history: history::History,
     pub files: status::FileStatus,
     pub search: search::Search,
+    pub stats: stats::StatsView,
     sidebar: sidebar::Sidebar,
     pub running: Option<Running>,
     queued: HashSet<RequestId>,
@@ -262,6 +267,7 @@ impl RepoTab {
             history: history::History::new(),
             files: status::FileStatus::default(),
             search: search::Search::default(),
+            stats: stats::StatsView::default(),
             sidebar: sidebar::Sidebar::default(),
             running: None,
             queued: HashSet::new(),
@@ -295,6 +301,21 @@ impl RepoTab {
         ))));
     }
 
+    #[cfg(test)]
+    pub fn open_changed(&mut self, path: &str) {
+        self.files.open_changed(path, &self.session.link);
+    }
+
+    #[cfg(test)]
+    pub fn show_commit(&mut self, id: Oid) {
+        self.history.select(id, &self.session.link);
+    }
+
+    #[cfg(test)]
+    pub fn only_current_branch(&mut self) {
+        self.history.only_current_branch(&self.session.link);
+    }
+
     pub fn busy(&self) -> bool {
         self.running.is_some() || !self.queued.is_empty()
     }
@@ -303,6 +324,12 @@ impl RepoTab {
         let id = self.session.link.send(RepoCmd::Run(op));
         self.queued.insert(id);
         id
+    }
+
+    /// Reads the state again, in case something changed without the folder's watcher telling
+    /// (network drives and WSL folders don't).
+    pub fn refresh(&self) {
+        self.session.link.send(RepoCmd::Refresh);
     }
 
     /// A fetch that doesn't bother the user if it fails (no network, no remote…).
@@ -410,6 +437,7 @@ impl RepoTab {
                 );
                 if head_changed && self.loaded {
                     self.history.reload(link);
+                    self.stats.outdated();
                 }
                 return;
             }
@@ -444,6 +472,7 @@ impl RepoTab {
                 self.labels = read::labels(&self.refs, &head);
                 if changed && !first {
                     self.history.reload(link);
+                    self.stats.outdated();
                 }
                 return;
             }
@@ -480,6 +509,7 @@ impl RepoTab {
         let mut event = Some(event);
         let handled = self.history.event(id, &mut event, runtime, waker, link)
             || self.search.event(id, &mut event, runtime, waker, link)
+            || self.stats.event(id, &mut event)
             || self.files.event(id, &mut event, runtime, waker, link)
             || match &mut self.overlay {
                 Some(Overlay::Blame(blame)) => blame.event(id, &mut event),
@@ -688,6 +718,7 @@ impl RepoTab {
                     View::Status => self.files.ui(ui, &data, cx, link, &mut acts),
                     View::History => self.history.ui(ui, &data, cx.settings, link, &mut acts),
                     View::Search => self.search.ui(ui, &data, cx.settings, link, &mut acts),
+                    View::Stats => self.stats.ui(ui, link),
                 },
             }
             if back {
@@ -704,14 +735,15 @@ impl RepoTab {
         if self.dialog.is_some() || self.confirm.is_some() || self.failure.is_some() {
             return;
         }
-        let (refresh, status, history, search, commit, pull, push, fetch, branch, stash) = ctx
-            .input_mut(|i| {
+        let (refresh, status, history, search, stats, commit, pull, push, fetch, branch, stash) =
+            ctx.input_mut(|i| {
                 let shift = Modifiers::COMMAND | Modifiers::SHIFT;
                 (
                     i.consume_key(Modifiers::NONE, Key::F5),
                     i.consume_key(Modifiers::COMMAND, Key::Num1),
                     i.consume_key(Modifiers::COMMAND, Key::Num2),
                     i.consume_key(Modifiers::COMMAND, Key::Num3),
+                    i.consume_key(Modifiers::COMMAND, Key::Num4),
                     i.consume_key(shift, Key::C),
                     i.consume_key(shift, Key::L),
                     i.consume_key(shift, Key::P),
@@ -738,6 +770,10 @@ impl RepoTab {
         if search {
             self.overlay = None;
             acts.push(Action::View(View::Search));
+        }
+        if stats {
+            self.overlay = None;
+            acts.push(Action::View(View::Stats));
         }
         let data = self.data();
         if pull {
@@ -1346,6 +1382,7 @@ impl RepoTab {
             Action::Refresh => {
                 link.send(RepoCmd::Refresh);
                 self.history.reload(link);
+                self.stats.outdated();
             }
             Action::Notice(error) => self.out.push(Out::Error(error)),
         }

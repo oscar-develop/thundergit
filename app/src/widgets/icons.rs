@@ -465,6 +465,18 @@ pub const SEARCH: Icon = Icon {
         &[(15.0, 15.0), (20.0, 20.0)],
     ],
 };
+pub const CHEVRON_LEFT: Icon = Icon {
+    strokes: &[&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]],
+};
+/// Bars of a chart.
+pub const STATS: Icon = Icon {
+    strokes: &[
+        &[(3.5, 20.5), (20.5, 20.5)],
+        &[(6.5, 20.5), (6.5, 13.0)],
+        &[(12.0, 20.5), (12.0, 4.5)],
+        &[(17.5, 20.5), (17.5, 9.0)],
+    ],
+};
 /// A list with ticks.
 pub const STATUS: Icon = Icon {
     strokes: &[

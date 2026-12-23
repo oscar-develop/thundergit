@@ -113,6 +113,8 @@ pub struct Stash {
     pub index: usize,
     pub id: Oid,
     pub message: String,
+    /// When it was made, in seconds since 1970 (UTC).
+    pub time: i64,
 }
 
 impl Stash {

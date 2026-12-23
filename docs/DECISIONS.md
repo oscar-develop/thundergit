@@ -181,6 +181,26 @@ are not shown next to the spinner; the text there is cut with an ellipsis so it 
 **Several files are chosen as in a file manager**: Ctrl+click one by one, Shift+click (or Shift+arrows) a range,
 Ctrl+A all. Space, the box of a chosen file and the menu act on all of them.
 
+**A status with the same files still reads the open diff again.** Saving a modified file a second time leaves the list as
+it was, so comparing the lists isn't enough. The diff on screen stays until the new one arrives, and if it is equal
+nothing changes; if it isn't, the chosen lines are forgotten, because they could now be others. The window also refreshes
+when it gets the focus back: folders on a network or inside WSL don't always announce their changes.
+
+## Repository list
+
+**Folders are a name in each repository, and their order a list apart.** An empty folder doesn't exist. Folders never
+arranged go at the end, by name, and repositories without a folder are always on top.
+
+**Dragging is painted by the list, not by egui's drag and drop.** The row leaves the list and follows the mouse as a card,
+and the others slide to their new place, so each row has an id of its own instead of an automatic one.
+
+## Statistics
+
+**People are joined by email or by name.** The same person often commits with two emails. Two people with exactly the same
+name would be counted as one, which is rarer. `.mailmap` is not read.
+
+**The day and hour are the author's.** A commit made at 23:00 in another country counts at 23:00.
+
 ## Forced operations
 
 **Forcing is a box in the confirmation, not another menu entry.** Deleting a branch offers "Delete even if not merged

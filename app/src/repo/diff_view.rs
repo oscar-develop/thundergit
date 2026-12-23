@@ -164,12 +164,12 @@ impl DiffView {
         self.target = Some(target);
     }
 
-    /// Reads the file again, if one is shown (after the working tree changed).
+    /// Reads the file again, if one is shown (after the working tree changed). What is on screen,
+    /// with what is chosen in it, stays until the answer comes, and after it if nothing changed.
     pub fn reload(&mut self, link: &UiLink<RepoCmd, RepoEvt>) {
         if let Some(target) = self.target.clone() {
-            let keep = std::mem::take(&mut self.selection);
-            self.open(link, target, self.options);
-            self.selection = keep;
+            let options = self.options;
+            self.req = Some(link.send(RepoCmd::Diff { target, options }));
         }
     }
 
@@ -241,6 +241,18 @@ impl DiffView {
         waker: &Waker,
         link: &UiLink<RepoCmd, RepoEvt>,
     ) {
+        self.error = None;
+        // An image can be another one with the same diff.
+        if !diff.binary && self.diff.as_deref() == Some(&diff) {
+            return;
+        }
+        // The lines are others: what was chosen would stage or copy something else.
+        self.selection.clear();
+        self.anchor = None;
+        self.text_sel = None;
+        self.menu_line = None;
+        self.spans = None;
+        let shown = self.images.take();
         let diff = Arc::new(diff);
         self.widest = diff
             .hunks
@@ -250,8 +262,6 @@ impl DiffView {
             .max()
             .unwrap_or(0);
         self.rows.clear();
-        self.selection
-            .retain(|(h, i)| diff.hunks.get(*h).is_some_and(|hunk| *i < hunk.lines.len()));
         if diff.binary && is_image(&diff.path) {
             if let Some(target) = &self.target {
                 let (old_rev, new_rev) = target.sides();
@@ -274,11 +284,13 @@ impl DiffView {
                         path: path.clone(),
                     })
                 });
+                // The ones on screen stay until the new ones are read.
+                let (old_tex, new_tex) = shown.map_or((None, None), |i| (i.old_tex, i.new_tex));
                 self.images = Some(Images {
+                    old_tex: old_tex.filter(|_| old.is_some()),
+                    new_tex: new_tex.filter(|_| new.is_some()),
                     old,
                     new,
-                    old_tex: None,
-                    new_tex: None,
                     decoding: Vec::new(),
                 });
             }

@@ -21,6 +21,7 @@ use crate::model::{CommitDetails, FileChange, InProgress, Oid, Refs, RepoInfo};
 use crate::ops::{self, Op, OpContext};
 use crate::progress::Progress;
 use crate::read;
+use crate::stats::{self, Stats};
 use crate::status::{self, Status};
 use crate::watch::{Change, Watcher};
 
@@ -59,6 +60,10 @@ pub enum RepoCmd {
     Log(LogQuery),
     CancelLog,
     Search(SearchQuery),
+    /// Who committed and when, in every branch or only in the current one.
+    Stats {
+        all: bool,
+    },
     /// A commit (or a stash) with its changed files.
     Details(Oid),
     /// Files changed between two revisions, or a revision and the working tree.
@@ -103,6 +108,7 @@ pub enum RepoEvt {
     Refs(Refs),
     Log(LogPage),
     Search(LogPage),
+    Stats(Stats),
     Details(CommitDetails),
     Compare(Vec<FileChange>),
     Diff(DiffTarget, Box<FileDiff>),
@@ -124,6 +130,7 @@ pub enum RepoEvt {
 enum Slot {
     Log,
     Search,
+    Stats,
     Details,
     Diff,
     Blame,
@@ -334,6 +341,22 @@ async fn run(
                             shared.emit(id, RepoEvt::Search(done)).await;
                         }
                     }
+                });
+            }
+            RepoCmd::Stats { all } => {
+                let cancel = slots.begin(Slot::Stats);
+                tokio::task::spawn_blocking(move || {
+                    let read = read::open(&shared.path).and_then(|repo| {
+                        let mut repo = repo.to_thread_local();
+                        repo.object_cache_size_if_unset(64 * 1024 * 1024);
+                        stats::read(&repo, all, &cancel)
+                    });
+                    let event = match read {
+                        Ok(stats) => RepoEvt::Stats(stats),
+                        Err(GitError::Cancelled) => return,
+                        Err(e) => RepoEvt::Failed(e.ui(READ_FAILED)),
+                    };
+                    let _ = shared.emitter.blocking_send(id, event);
                 });
             }
             RepoCmd::Details(oid) => {

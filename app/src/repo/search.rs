@@ -322,7 +322,7 @@ pub fn commit_table(
         let Some((id, summary)) = &selected else {
             return;
         };
-        if ui.button(tr(i18n::SHOW_IN_HISTORY)).clicked() {
+        if ui.button(tr(i18n::SHOW_IN_TREE)).clicked() {
             acts.push(Action::ShowCommit(*id));
             ui.close();
         }

@@ -72,6 +72,9 @@ pub struct History {
     pub panel: CommitPanel,
     /// Commit to select when it shows up.
     pending: Option<Oid>,
+    /// `pending` was asked for by the user, not kept from before: it is looked for in every
+    /// branch if it isn't in the ones shown.
+    wanted: bool,
     /// Width of the date, author and hash columns.
     cols: [f32; 3],
 }
@@ -96,6 +99,7 @@ impl History {
             filtered: None,
             panel: CommitPanel::new("history"),
             pending: None,
+            wanted: false,
             cols: [128.0, 150.0, 76.0],
         }
     }
@@ -120,7 +124,29 @@ impl History {
             self.panel.show_commit(link, id);
         } else {
             self.pending = Some(id);
+            self.wanted = true;
+            if self.done {
+                self.widen(link);
+            }
         }
+    }
+
+    /// Shows every branch, to find a commit that isn't in the ones on screen.
+    fn widen(&mut self, link: &UiLink<RepoCmd, RepoEvt>) {
+        self.wanted = false;
+        if self.query.all && self.query.remotes {
+            self.pending = None;
+            return;
+        }
+        self.query.all = true;
+        self.query.remotes = true;
+        self.reload(link);
+    }
+
+    #[cfg(test)]
+    pub fn only_current_branch(&mut self, link: &UiLink<RepoCmd, RepoEvt>) {
+        self.query.all = false;
+        self.reload(link);
     }
 
     fn selected(&self) -> Option<&CommitRow> {
@@ -178,11 +204,14 @@ impl History {
                     && let Some(row) = self.rows.iter().position(|r| r.id == pending)
                 {
                     self.pending = None;
+                    self.wanted = false;
                     self.list.selected = Some(row);
                     self.list.scroll.center(row);
                     if self.panel.commit != Some(pending) {
                         self.panel.show_commit(link, pending);
                     }
+                } else if self.done && self.wanted {
+                    self.widen(link);
                 } else if self.done {
                     self.pending = None;
                 }
@@ -296,8 +325,13 @@ impl History {
         let needle = fold(self.filter.trim());
         if needle.is_empty() {
             if self.filtered.is_some() {
+                // The commit found stays chosen, now among the ones around it.
+                let row = self.list.selected.and_then(|i| self.index_at(i));
                 self.filtered = None;
-                self.list.selected = None;
+                self.list.selected = row;
+                if let Some(row) = row {
+                    self.list.scroll.center(row);
+                }
             }
             return;
         }
@@ -539,6 +573,12 @@ impl History {
             acts.push(act);
             ui.close();
         };
+        if self.filtered.is_some() {
+            if ui.button(tr(i18n::SHOW_IN_TREE)).clicked() {
+                push(ui, Action::ShowCommit(id));
+            }
+            ui.separator();
+        }
         if ui.button(tr(i18n::CHECKOUT_COMMIT)).clicked() {
             push(ui, checkout_detached(id));
         }
