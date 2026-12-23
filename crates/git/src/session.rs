@@ -3,8 +3,9 @@
 //! changes from outside.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use thundergit_core::link::{Emitter, RequestId, Slots, UiLink, Waker, WorkerLink, link};
 use thundergit_core::{Text, UiError};
@@ -133,6 +134,8 @@ enum Slot {
     Stats,
     Details,
     Diff,
+    /// The diff of the file status, apart from the history's: neither cancels the other.
+    UncommittedDiff,
     Blame,
 }
 
@@ -147,8 +150,27 @@ struct Shared {
     /// Whether one of our operations is running, and when the last one ended: the changes it
     /// makes inside `.git` are already refreshed by the write queue, so the watcher skips them.
     own_write: Mutex<(bool, Option<Instant>)>,
+    /// How the files of `.git` were when our last operation ended: if they are others, somebody
+    /// else wrote them.
+    left: Mutex<GitFiles>,
+    /// How many of our operations have ended. What was read before the last one is old.
+    ended: AtomicU64,
+    /// Taken while the state is sent, so that an old one never arrives after a newer one.
+    sending: tokio::sync::Mutex<()>,
+    /// Whether some status has been sent.
+    status_sent: AtomicBool,
     /// Taken by whoever writes in the index: an operation, or `read_status` if nobody has it.
     index: tokio::sync::Mutex<Compared>,
+}
+
+/// Size and date of the files of `.git` that change with every operation.
+type GitFiles = [Option<(u64, SystemTime)>; 3];
+
+fn git_files(git_dir: &Path) -> GitFiles {
+    ["index", "HEAD", "logs/HEAD"].map(|name| {
+        let meta = std::fs::metadata(git_dir.join(name)).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    })
 }
 
 impl Shared {
@@ -175,7 +197,17 @@ impl Shared {
             .own_write
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        own.0 || own.1.is_some_and(|end| end.elapsed() < OWN_CHANGES)
+        let recent = own.1.is_some_and(|end| end.elapsed() < OWN_CHANGES);
+        own.0
+            || (recent
+                && *self.left.lock().unwrap_or_else(PoisonError::into_inner)
+                    == git_files(&self.git_dir()))
+    }
+
+    /// One of our operations has just changed the repository.
+    fn operation_ended(&self) {
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner) = git_files(&self.git_dir());
+        self.ended.fetch_add(1, Ordering::SeqCst);
     }
 
     fn git_dir(&self) -> PathBuf {
@@ -217,6 +249,10 @@ impl RepoSession {
             git_dir: Mutex::new(path.join(".git")),
             op_cancel: Mutex::new(None),
             own_write: Mutex::new((false, None)),
+            left: Mutex::default(),
+            ended: AtomicU64::new(0),
+            sending: tokio::sync::Mutex::new(()),
+            status_sent: AtomicBool::new(false),
             index: tokio::sync::Mutex::default(),
         });
         runtime.spawn(run(worker, shared, stop.clone()));
@@ -382,7 +418,11 @@ async fn run(
                 });
             }
             RepoCmd::Diff { target, options } => {
-                let cancel = slots.begin(Slot::Diff);
+                let cancel = slots.begin(if target.uncommitted() {
+                    Slot::UncommittedDiff
+                } else {
+                    Slot::Diff
+                });
                 tokio::spawn(async move {
                     let work = diff::read(&shared.git, &shared.path, &target, options);
                     tokio::select! {
@@ -468,7 +508,10 @@ async fn read_status(shared: &Shared) -> Result<Status, GitError> {
     }
     match status::settle(&shared.git, &shared.path, &status, &mut compared).await {
         Ok(false) => Ok(status),
-        Ok(true) => status::read(&shared.git, &shared.path).await,
+        Ok(true) => {
+            *shared.left.lock().unwrap_or_else(PoisonError::into_inner) = git_files(&git_dir);
+            status::read(&shared.git, &shared.path).await
+        }
         Err(e) => {
             ::log::warn!("files changed only in their line endings: {e}");
             Ok(status)
@@ -479,15 +522,17 @@ async fn read_status(shared: &Shared) -> Result<Status, GitError> {
 /// Reads everything the window shows about the repository's state.
 async fn refresh(shared: &Arc<Shared>) {
     let id = RequestId::UNSOLICITED;
+    let ended = shared.ended.load(Ordering::SeqCst);
     let status = match read_status(shared).await {
-        Ok(status) => status,
+        Ok(status) => Some(status),
         Err(e) => {
             shared.emit(id, RepoEvt::Failed(e.ui(READ_FAILED))).await;
-            Status::default()
+            // What is on screen stays: an empty list would say that there are no changes.
+            (!shared.status_sent.load(Ordering::SeqCst)).then(Status::default)
         }
     };
     let path = shared.path.clone();
-    let status_for_info = status.clone();
+    let status_for_info = status.clone().unwrap_or_default();
     let read = tokio::task::spawn_blocking(move || {
         let repo = read::open(&path)?.to_thread_local();
         let info = read::info(&repo, &status_for_info);
@@ -508,7 +553,6 @@ async fn refresh(shared: &Arc<Shared>) {
             return;
         }
     };
-    *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = info.state;
     if let Err(e) = read::tracking(&shared.git, &shared.path, &mut refs).await {
         ::log::warn!("tracking information: {e}");
     }
@@ -520,8 +564,19 @@ async fn refresh(shared: &Arc<Shared>) {
         Ok(submodules) => refs.submodules = submodules,
         Err(e) => ::log::warn!("submodules: {e}"),
     }
-    shared.emit(id, RepoEvt::Status(status)).await;
-    shared.emit(id, RepoEvt::Info(info)).await;
+    let _sending = shared.sending.lock().await;
+    if shared.ended.load(Ordering::SeqCst) != ended {
+        // An operation ended meanwhile, and it has sent (or will send) something newer.
+        shared.refresh.notify_one();
+        return;
+    }
+    *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = info.state;
+    // Without a status, neither what comes from it.
+    if let Some(status) = status {
+        shared.status_sent.store(true, Ordering::SeqCst);
+        shared.emit(id, RepoEvt::Status(status)).await;
+        shared.emit(id, RepoEvt::Info(info)).await;
+    }
     shared.emit(id, RepoEvt::Refs(refs)).await;
 }
 
@@ -542,6 +597,8 @@ async fn refresh_status(shared: &Arc<Shared>) {
         Ok::<_, GitError>(read::info(&repo, &status_for_info))
     })
     .await;
+    let _sending = shared.sending.lock().await;
+    shared.status_sent.store(true, Ordering::SeqCst);
     shared.emit(id, RepoEvt::Status(status)).await;
     if let Ok(Ok(info)) = info {
         *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = info.state;
@@ -670,6 +727,7 @@ async fn writer(
                 }
             }
         };
+        shared.operation_ended();
         drop(index);
         *shared
             .op_cancel

@@ -192,6 +192,17 @@ it was, so comparing the lists isn't enough. The diff on screen stays until the 
 nothing changes; if it isn't, the chosen lines are forgotten, because they could now be others. The window also refreshes
 when it gets the focus back: folders on a network or inside WSL don't always announce their changes.
 
+**A file on its way is compared with the last commit.** The lists move a file before git answers, and git may take long
+if a push or a commit is ahead in the queue. The index doesn't have the file yet, so its staged diff would be empty: until
+the operation ends, the working tree against `HEAD` is shown, only to be read, and then the real diff. The open file is
+followed to the other list.
+
+**A state read before an operation ended is thrown away.** Refreshes and operations run at the same time; an old status
+arriving after the new one would send the files back to the list they came from. It is read again instead.
+
+**A conflict is only marked as resolved by its name.** The box, the space bar and "Stage all" leave it out: `git add` would
+take the file with its markers as good. "Unstage all" gives git a path, since without one it also forgets the merge.
+
 ## Repository list
 
 **Folders are a name in each repository, and their order a list apart.** An empty folder doesn't exist. Folders never

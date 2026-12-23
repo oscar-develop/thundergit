@@ -1,7 +1,7 @@
 //! File status: the staged and unstaged files (flat or as a tree), the diff of the one
 //! selected, and the commit area.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use eframe::egui::{
     self, Align, Align2, CursorIcon, Key, Layout, Modifiers, Panel, Rect, RichText, Sense, Stroke,
@@ -58,6 +58,12 @@ pub struct FileStatus {
     raw: Vec<StatusEntry>,
     /// Staging sent and not finished yet, already applied to `entries`.
     pending: Vec<(RequestId, Op)>,
+    /// Lines staged or discarded and not finished yet: the diff on screen is the one before.
+    patches: Vec<RequestId>,
+    /// The commit under way, with its message.
+    committing: Option<(RequestId, String)>,
+    /// The message of the last commit that ended.
+    committed: Option<String>,
     /// The files chosen with Ctrl and Shift, besides the one open.
     marked: BTreeSet<(Side, String)>,
     /// What is shown: `raw` with `pending` applied.
@@ -87,6 +93,9 @@ impl Default for FileStatus {
             unstaged_rows: Vec::new(),
             raw: Vec::new(),
             pending: Vec::new(),
+            patches: Vec::new(),
+            committing: None,
+            committed: None,
             marked: BTreeSet::new(),
             entries: Vec::new(),
             generation: 0,
@@ -116,16 +125,26 @@ fn unstaged_kind(e: &StatusEntry) -> Option<ChangeKind> {
     }
 }
 
+fn kind_in(side: Side, e: &StatusEntry) -> Option<ChangeKind> {
+    match side {
+        Side::Staged => staged_kind(e),
+        Side::Unstaged => unstaged_kind(e),
+    }
+}
+
+/// The file as it is in one of the lists. A path can have two entries: staged as deleted and,
+/// apart, on disk as a new file.
+fn find(entries: &[StatusEntry], side: Side, path: &str) -> Option<StatusEntry> {
+    entries
+        .iter()
+        .find(|e| e.path == path && kind_in(side, e).is_some())
+        .cloned()
+}
+
 impl FileStatus {
     /// A new status arrived: the lists are rebuilt and the open diff is read again.
     pub fn update(&mut self, status: &Status, link: &UiLink<RepoCmd, RepoEvt>) {
-        if self.raw == status.entries && self.built.is_some() {
-            // The same files with changes, but the open one may have other changes now.
-            if self.selected.is_some() {
-                self.diff.reload(link);
-            }
-            return;
-        }
+        // Even with the same files, the open one may have other changes now.
         self.raw = status.entries.clone();
         self.recompute(link, true);
     }
@@ -133,13 +152,23 @@ impl FileStatus {
     /// Staging or unstaging was sent: the files move at once, before git answers, and the
     /// status that comes after it confirms (or corrects) it.
     pub fn expect(&mut self, id: RequestId, op: &Op, link: &UiLink<RepoCmd, RepoEvt>) {
-        if matches!(
-            op,
-            Op::Stage(_) | Op::Unstage(_) | Op::StageAll | Op::UnstageAll
-        ) {
-            self.pending.push((id, op.clone()));
-            self.recompute(link, false);
+        match op {
+            Op::Stage(_) | Op::Unstage(_) | Op::StageAll | Op::UnstageAll => {
+                self.pending.push((id, op.clone()));
+                self.recompute(link, false);
+            }
+            Op::ApplyPatch { .. } | Op::Discard { .. } => self.patches.push(id),
+            Op::Commit { message, .. } => self.committing = Some((id, message.clone())),
+            _ => {}
         }
+    }
+
+    /// Whether git has still to stage or unstage the file: its diff can't be read from the index.
+    fn on_its_way(&self, path: &str) -> bool {
+        self.pending.iter().any(|(_, op)| match op {
+            Op::Stage(paths) | Op::Unstage(paths) => paths.iter().any(|p| p == path),
+            _ => true,
+        })
     }
 
     /// An operation ended; its status has already arrived.
@@ -148,6 +177,13 @@ impl FileStatus {
         self.pending.retain(|(p, _)| *p != id);
         if self.pending.len() != before {
             self.recompute(link, false);
+        }
+        if self.patches.contains(&id) {
+            self.patches.retain(|p| *p != id);
+            self.diff.stale |= self.diff.reading();
+        }
+        if self.committing.as_ref().is_some_and(|(c, _)| *c == id) {
+            self.committed = self.committing.take().map(|(_, message)| message);
         }
     }
 
@@ -159,54 +195,77 @@ impl FileStatus {
         for (_, op) in &self.pending {
             predict(&mut entries, op);
         }
-        if entries == self.entries && self.built.is_some() {
-            return;
+        if entries != self.entries || self.built.is_none() {
+            self.entries = entries;
+            self.generation += 1;
+            let entries = &self.entries;
+            self.marked
+                .retain(|(side, path)| find(entries, *side, path).is_some());
         }
-        let entry_of =
-            |entries: &[StatusEntry], path: &str| entries.iter().find(|e| e.path == path).cloned();
-        let selected_before = self
-            .selected
-            .as_ref()
-            .and_then(|(_, path)| entry_of(&self.entries, path));
-        self.entries = entries;
-        self.generation += 1;
-        self.marked.retain(|(side, path)| {
-            self.entries.iter().any(|e| {
-                &e.path == path
-                    && match side {
-                        Side::Staged => staged_kind(e).is_some(),
-                        Side::Unstaged => unstaged_kind(e).is_some(),
-                    }
-            })
-        });
+        self.follow(link, fresh);
+    }
+
+    /// Keeps the open file and its diff up to date with the lists: if it went to the other list
+    /// it is followed there, and its diff is read again whenever it can be another one.
+    fn follow(&mut self, link: &UiLink<RepoCmd, RepoEvt>, fresh: bool) {
         let Some((side, path)) = self.selected.clone() else {
             return;
         };
-        let still = self
-            .entries
-            .iter()
-            .find(|e| e.path == path)
-            .and_then(|e| match side {
-                Side::Staged => staged_kind(e),
-                Side::Unstaged => unstaged_kind(e),
-            });
-        match still {
-            Some(_) => {
-                if fresh || selected_before != entry_of(&self.entries, &path) {
-                    self.diff.reload(link);
-                }
-            }
-            None => {
-                self.selected = None;
-                self.diff.clear();
-            }
+        let other = match side {
+            Side::Staged => Side::Unstaged,
+            Side::Unstaged => Side::Staged,
+        };
+        let found = [side, other]
+            .into_iter()
+            .find_map(|s| find(&self.entries, s, &path).map(|e| (s, e)));
+        let Some((side, entry)) = found else {
+            self.selected = None;
+            self.diff.clear();
+            return;
+        };
+        let target = self.target(side, &entry);
+        self.selected = Some((side, path));
+        if self.diff.target.as_ref() != Some(&target) {
+            self.diff.retarget(link, target);
+        } else if fresh {
+            self.diff.reload(link);
+        }
+    }
+
+    /// What the file is compared with in each list.
+    fn target(&self, side: Side, entry: &StatusEntry) -> DiffTarget {
+        let path = entry.path.clone();
+        if self.on_its_way(&path) && !entry.is_conflict() {
+            // The index is not as it is shown yet, but what it will have is known: everything on
+            // disk (or nothing), against the last commit.
+            return match kind_in(side, entry) {
+                Some(ChangeKind::Added | ChangeKind::Untracked) => DiffTarget::Unstaged {
+                    path,
+                    untracked: true,
+                },
+                _ => DiffTarget::Head {
+                    path,
+                    old_path: entry.old_path.clone(),
+                },
+            };
+        }
+        match side {
+            Side::Staged => DiffTarget::Staged { path },
+            Side::Unstaged => DiffTarget::Unstaged {
+                path,
+                untracked: entry.is_untracked(),
+            },
         }
     }
 
     /// An operation went well; after a commit the message is cleared.
     pub fn op_succeeded(&mut self, name: &str) {
         if name == "commit" {
-            self.message.clear();
+            // A message written for the next one while this was under way stays.
+            let done = self.committed.take();
+            if done.is_none_or(|m| m == self.message) {
+                self.message.clear();
+            }
             self.amend = false;
             self.author.clear();
         }
@@ -252,13 +311,20 @@ impl FileStatus {
 
     #[cfg(test)]
     pub fn open_changed(&mut self, path: &str, link: &UiLink<RepoCmd, RepoEvt>) {
-        let entry = self.entries.iter().find(|e| e.path == path).cloned();
-        self.open(
-            Side::Unstaged,
-            &entry.unwrap(),
-            link,
-            DiffOptions::default(),
-        );
+        self.open_in(Side::Unstaged, path, link);
+    }
+
+    #[cfg(test)]
+    pub fn open_in(&mut self, side: Side, path: &str, link: &UiLink<RepoCmd, RepoEvt>) {
+        let entry = find(&self.entries, side, path).unwrap();
+        self.open(side, &entry, link, DiffOptions::default());
+    }
+
+    /// The paths of a list, as shown.
+    #[cfg(test)]
+    pub fn shown(&self, side: Side) -> Vec<String> {
+        let here = self.entries.iter().filter(|e| kind_in(side, e).is_some());
+        here.map(|e| e.path.clone()).collect()
     }
 
     fn open(
@@ -269,15 +335,7 @@ impl FileStatus {
         options: DiffOptions,
     ) {
         self.selected = Some((side, entry.path.clone()));
-        let target = match side {
-            Side::Staged => DiffTarget::Staged {
-                path: entry.path.clone(),
-            },
-            Side::Unstaged => DiffTarget::Unstaged {
-                path: entry.path.clone(),
-                untracked: entry.is_untracked(),
-            },
-        };
+        let target = self.target(side, entry);
         self.diff.open(link, target, options);
     }
 
@@ -397,7 +455,8 @@ impl FileStatus {
                 conflict_hint(ui, &path, acts);
                 return;
             }
-            let mode = match self.selected {
+            let mode = match &self.selected {
+                Some((_, path)) if self.on_its_way(path) => Mode::ReadOnly,
                 Some((Side::Staged, _)) => Mode::Staged,
                 Some((Side::Unstaged, _)) => Mode::Unstaged,
                 None => Mode::ReadOnly,
@@ -405,7 +464,24 @@ impl FileStatus {
             if self.selected.is_none() {
                 self.diff.clear();
             }
+            let before = acts.len();
             self.diff.ui(ui, mode, cx.settings, link, acts);
+            // These lines are from before the last operation: git wouldn't find them where they
+            // say. The new ones come at once.
+            if self.diff.stale || !self.patches.is_empty() {
+                let old = |act: &Action| {
+                    matches!(
+                        act,
+                        Action::Run(Op::ApplyPatch { .. })
+                            | Action::Ask {
+                                op: Op::ApplyPatch { .. },
+                                ..
+                            }
+                    )
+                };
+                let kept: Vec<Action> = acts.drain(before..).filter(|a| !old(a)).collect();
+                acts.extend(kept);
+            }
         });
     }
 
@@ -444,7 +520,17 @@ impl FileStatus {
                     .add_enabled(files > 0, controls::small_button(tr(button)))
                     .clicked()
                 {
-                    acts.push(Action::Run(op));
+                    // The files in conflict stay as they are: staging one says it is resolved.
+                    let op = if self.entries.iter().any(StatusEntry::is_conflict) {
+                        let here =
+                            |e: &&StatusEntry| !e.is_conflict() && kind_in(side, e).is_some();
+                        let files: Vec<StatusEntry> =
+                            self.entries.iter().filter(here).cloned().collect();
+                        stage_files(side, &files)
+                    } else {
+                        Some(op)
+                    };
+                    acts.extend(op.map(Action::Run));
                 }
             });
         });
@@ -568,8 +654,8 @@ impl FileStatus {
 
         // The files chosen now, as paths. A click on the box of a file already chosen acts on all
         // of them and keeps them chosen.
-        let path_of = |row: &usize| match rows.get(*row) {
-            Some(Row::File { entry, .. }) => Some(entries[*entry].path.clone()),
+        let entry_of = |row: &usize| match rows.get(*row) {
+            Some(Row::File { entry, .. }) => Some(entries[*entry].clone()),
             _ => None,
         };
         let mut chosen_rows = match side {
@@ -590,26 +676,30 @@ impl FileStatus {
                     let e = entries[*entry].clone();
                     let check_x = out.viewport.rect.left() + 12.0 + *depth as f32 * 14.0 + 18.0;
                     if pos.x < check_x && out.response.clicked() {
-                        let paths: Vec<String> =
+                        let files: Vec<StatusEntry> =
                             if marked_before.len() > 1 && marked_before.contains(&row) {
                                 chosen_rows = marked_before.clone();
-                                marked_before.iter().filter_map(path_of).collect()
+                                marked_before.iter().filter_map(entry_of).collect()
                             } else {
-                                vec![e.path.clone()]
+                                vec![e.clone()]
                             };
-                        acts.push(Action::Run(stage_paths(side, paths)));
+                        match stage_files(side, &files) {
+                            Some(op) => acts.push(Action::Run(op)),
+                            // In conflict: how to resolve it is shown instead.
+                            None => open = Some(e),
+                        }
                     } else {
                         open = Some(e);
                     }
                 }
             }
         }
-        let chosen: Vec<String> = chosen_rows.iter().filter_map(path_of).collect();
+        let chosen: Vec<StatusEntry> = chosen_rows.iter().filter_map(entry_of).collect();
         if out.clicked.is_some() || chosen_rows != marked_before {
             // Choosing in one list forgets what was chosen in the other.
             self.marked.clear();
             self.marked
-                .extend(chosen.iter().map(|path| (side, path.clone())));
+                .extend(chosen.iter().map(|e| (side, e.path.clone())));
         }
         if let Some(row) = out.opened
             && let Some(Row::File { entry, .. }) = rows.get(row)
@@ -625,7 +715,7 @@ impl FileStatus {
                 // A double click opens the file; Enter (and Space) stage it.
                 acts.push(Action::OpenFile(e.path));
             } else {
-                acts.push(Action::Run(stage_toggle(side, &e)));
+                acts.extend(stage_files(side, &[e]).map(Action::Run));
             }
         }
         // Keyboard moves open the file under the selection.
@@ -640,16 +730,17 @@ impl FileStatus {
             open = Some(self.entries[*entry].clone());
         }
         // Space stages or unstages the files chosen, or the one open.
-        let targets: Vec<String> = if chosen.len() > 1 {
+        let targets: Vec<StatusEntry> = if chosen.len() > 1 {
             chosen.clone()
         } else {
-            selected_path.iter().cloned().collect()
+            let open = selected_path.as_deref();
+            open.and_then(|path| find(&self.entries, side, path))
+                .into_iter()
+                .collect()
         };
-        if out.response.has_focus()
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
-            && !targets.is_empty()
+        if out.response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
         {
-            acts.push(Action::Run(stage_paths(side, targets.clone())));
+            acts.extend(stage_files(side, &targets).map(Action::Run));
         }
         if let Some(e) = &open {
             self.open(side, e, link, options);
@@ -658,16 +749,8 @@ impl FileStatus {
             .selected
             .as_ref()
             .filter(|(s, _)| *s == side)
-            .and_then(|(_, path)| self.entries.iter().find(|e| &e.path == path).cloned());
-        let several: Vec<StatusEntry> = if chosen.len() > 1 {
-            self.entries
-                .iter()
-                .filter(|e| chosen.contains(&e.path))
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
+            .and_then(|(_, path)| find(&self.entries, side, path));
+        let several = if chosen.len() > 1 { chosen } else { Vec::new() };
         controls::context_menu(&out.response, |ui| {
             if !several.is_empty() {
                 files_menu(ui, side, &several, acts);
@@ -795,8 +878,11 @@ impl FileStatus {
             controls::check(ui, &mut self.sign, tr(i18n::SIGN_COMMIT))
                 .on_hover_text(tr(i18n::SIGN_HELP));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ready =
-                    !self.message.trim().is_empty() && (staged > 0 || self.amend) && conflicts == 0;
+                // One at a time: a second click would commit again (or fail, with nothing left).
+                let ready = !self.message.trim().is_empty()
+                    && (staged > 0 || self.amend)
+                    && conflicts == 0
+                    && self.committing.is_none();
                 let button = ui
                     .add_enabled_ui(ready, |ui| {
                         controls::icon_text_button(ui, &icons::CHECK, tr(i18n::COMMIT), true)
@@ -833,18 +919,27 @@ fn list_selected(list: &ListState) -> Option<usize> {
     list.selected
 }
 
-fn stage_toggle(side: Side, e: &StatusEntry) -> Op {
-    match side {
-        Side::Staged => Op::Unstage(vec![e.path.clone()]),
-        Side::Unstaged => Op::Stage(vec![e.path.clone()]),
+/// Sends the files to the other list. The ones in conflict are left out: staging one says that it
+/// is resolved, and that is asked for by its name. `None` if there is nothing left to do.
+fn stage_files(side: Side, files: &[StatusEntry]) -> Option<Op> {
+    let mut paths = Vec::new();
+    for e in files.iter().filter(|e| !e.is_conflict()) {
+        paths.push(e.path.clone());
+        // A renamed file is two changes in the index: the new name and the old one, deleted.
+        if side == Side::Staged
+            && e.staged == Some(ChangeKind::Renamed)
+            && let Some(old) = &e.old_path
+        {
+            paths.push(old.clone());
+        }
     }
-}
-
-fn stage_paths(side: Side, paths: Vec<String>) -> Op {
-    match side {
+    if paths.is_empty() {
+        return None;
+    }
+    Some(match side {
         Side::Staged => Op::Unstage(paths),
         Side::Unstaged => Op::Stage(paths),
-    }
+    })
 }
 
 /// The menu of several files chosen at once.
@@ -857,7 +952,7 @@ fn files_menu(ui: &mut Ui, side: Side, entries: &[StatusEntry], acts: &mut Vec<A
                 .button(format!("{} ({count})", tr(i18n::UNSTAGE)))
                 .clicked()
             {
-                acts.push(Action::Run(Op::Unstage(paths.clone())));
+                acts.extend(stage_files(side, entries).map(Action::Run));
                 ui.close();
             }
         }
@@ -925,7 +1020,7 @@ fn short_list(paths: &[String]) -> String {
 }
 
 /// What staging or unstaging will most likely leave, to show it before git answers.
-fn predict(entries: &mut [StatusEntry], op: &Op) {
+fn predict(entries: &mut Vec<StatusEntry>, op: &Op) {
     let (paths, stage): (Option<&[String]>, bool) = match op {
         Op::Stage(paths) => (Some(paths), true),
         Op::Unstage(paths) => (Some(paths), false),
@@ -933,26 +1028,63 @@ fn predict(entries: &mut [StatusEntry], op: &Op) {
         Op::UnstageAll => (None, false),
         _ => return,
     };
+    let paths: Option<HashSet<&String>> = paths.map(|p| p.iter().collect());
+    let mut deleted = Vec::new();
     for e in entries.iter_mut() {
-        if e.is_conflict() || paths.is_some_and(|p| !p.contains(&e.path)) {
+        if e.is_conflict() || paths.as_ref().is_some_and(|p| !p.contains(&e.path)) {
             continue;
         }
         if stage {
             if let Some(kind) = e.unstaged.take() {
-                e.staged = Some(match (e.staged, kind) {
-                    (_, ChangeKind::Untracked) => ChangeKind::Added,
-                    (Some(staged), ChangeKind::Modified) => staged,
-                    (_, kind) => kind,
-                });
+                e.staged = match (e.staged, kind) {
+                    (_, ChangeKind::Untracked) => Some(ChangeKind::Added),
+                    // Added and then deleted from disk: nothing is left of it.
+                    (Some(ChangeKind::Added), ChangeKind::Deleted) => None,
+                    (Some(staged), ChangeKind::Modified) => Some(staged),
+                    (_, kind) => Some(kind),
+                };
             }
         } else if let Some(kind) = e.staged.take() {
-            e.unstaged = Some(match (kind, e.unstaged) {
-                (ChangeKind::Added, _) => ChangeKind::Untracked,
-                (_, Some(unstaged)) => unstaged,
-                (kind, None) => kind,
-            });
+            e.unstaged = match (kind, e.unstaged) {
+                (ChangeKind::Added, Some(ChangeKind::Deleted)) => None,
+                (ChangeKind::Added | ChangeKind::Copied, _) => Some(ChangeKind::Untracked),
+                (ChangeKind::Renamed, _) => {
+                    // The new name is a new file again, and the old one is missing.
+                    deleted.extend(e.old_path.take().map(|path| StatusEntry {
+                        path,
+                        old_path: None,
+                        staged: None,
+                        unstaged: Some(ChangeKind::Deleted),
+                        conflict: None,
+                        submodule: false,
+                    }));
+                    Some(ChangeKind::Untracked)
+                }
+                (_, Some(unstaged)) => Some(unstaged),
+                (kind, None) => Some(kind),
+            };
         }
     }
+    entries.append(&mut deleted);
+    // Deleted in the index and new on disk were two entries: in the same list they are one file.
+    for side in [Side::Staged, Side::Unstaged] {
+        let mut seen = HashSet::new();
+        let twice: Vec<String> = entries
+            .iter()
+            .filter(|e| kind_in(side, e).is_some() && !seen.insert(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        for path in twice {
+            entries.retain(|e| e.path != path || kind_in(side, e) != Some(ChangeKind::Deleted));
+            if let Some(e) = entries.iter_mut().find(|e| e.path == path) {
+                match side {
+                    Side::Staged => e.staged = Some(ChangeKind::Modified),
+                    Side::Unstaged => e.unstaged = Some(ChangeKind::Modified),
+                }
+            }
+        }
+    }
+    entries.retain(|e| e.staged.is_some() || e.unstaged.is_some() || e.is_conflict());
 }
 
 /// The rows of a list: files in order, or a tree with the folders that contain them.
@@ -1205,6 +1337,86 @@ mod tests {
             conflict: None,
             submodule: false,
         }
+    }
+
+    #[test]
+    fn what_staging_leaves_is_known_before_git_answers() {
+        use ChangeKind::{Added, Deleted, Modified, Renamed, Untracked};
+        let file = |path: &str, staged, unstaged| StatusEntry {
+            staged,
+            unstaged,
+            ..entry(path)
+        };
+        let after = |mut entries: Vec<StatusEntry>, op: Op| {
+            predict(&mut entries, &op);
+            let kinds = entries.into_iter().map(|e| (e.path, e.staged, e.unstaged));
+            kinds.collect::<Vec<_>>()
+        };
+        let a = || "a".to_owned();
+        for (before, stage, expected) in [
+            ((None, Some(Modified)), true, Some((Some(Modified), None))),
+            ((None, Some(Untracked)), true, Some((Some(Added), None))),
+            ((None, Some(Deleted)), true, Some((Some(Deleted), None))),
+            (
+                (Some(Added), Some(Modified)),
+                true,
+                Some((Some(Added), None)),
+            ),
+            ((Some(Added), Some(Deleted)), true, None),
+            ((Some(Added), None), false, Some((None, Some(Untracked)))),
+            (
+                (Some(Added), Some(Modified)),
+                false,
+                Some((None, Some(Untracked))),
+            ),
+            ((Some(Added), Some(Deleted)), false, None),
+            (
+                (Some(Modified), Some(Modified)),
+                false,
+                Some((None, Some(Modified))),
+            ),
+            (
+                (Some(Modified), Some(Deleted)),
+                false,
+                Some((None, Some(Deleted))),
+            ),
+        ] {
+            let op = if stage {
+                Op::Stage(vec![a()])
+            } else {
+                Op::Unstage(vec![a()])
+            };
+            let expected: Vec<_> = expected.map(|(s, u)| (a(), s, u)).into_iter().collect();
+            assert_eq!(after(vec![file("a", before.0, before.1)], op), expected);
+        }
+        // Two entries of the same path end up as one.
+        let both = || {
+            vec![
+                file("a", Some(Deleted), None),
+                file("a", None, Some(Untracked)),
+            ]
+        };
+        let staged = after(both(), Op::StageAll);
+        assert_eq!(staged, [(a(), Some(Modified), None)]);
+        assert_eq!(after(both(), Op::UnstageAll), [(a(), None, Some(Modified))]);
+        // A renamed file goes back to being two.
+        let mut renamed = file("new", Some(Renamed), None);
+        renamed.old_path = Some("old".into());
+        assert_eq!(
+            stage_files(Side::Staged, std::slice::from_ref(&renamed)),
+            Some(Op::Unstage(vec!["new".into(), "old".into()]))
+        );
+        assert_eq!(
+            after(vec![renamed], Op::UnstageAll),
+            [
+                ("new".into(), None, Some(Untracked)),
+                ("old".into(), None, Some(Deleted))
+            ]
+        );
+        // A conflict is never staged with the others.
+        let mut conflict = file("c", None, Some(ChangeKind::Conflicted));
+        conflict.conflict = Some("UU".into());
+        assert_eq!(stage_files(Side::Unstaged, &[conflict]), None);
     }
 
     #[test]

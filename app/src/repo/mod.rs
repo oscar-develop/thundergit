@@ -306,6 +306,19 @@ impl RepoTab {
         self.files.open_changed(path, &self.session.link);
     }
 
+    /// Runs an operation as the buttons of the file status do.
+    #[cfg(test)]
+    pub fn act(&mut self, op: Op) -> RequestId {
+        let id = self.run(op.clone());
+        self.files.expect(id, &op, &self.session.link);
+        id
+    }
+
+    #[cfg(test)]
+    pub fn open_in(&mut self, side: status::Side, path: &str) {
+        self.files.open_in(side, path, &self.session.link);
+    }
+
     #[cfg(test)]
     pub fn show_commit(&mut self, id: Oid) {
         self.history.select(id, &self.session.link);
@@ -1247,7 +1260,8 @@ impl RepoTab {
                 let push_after = matches!(op, Op::Commit { .. })
                     && cx.settings.push_after_commit
                     && !self.refs.remotes.is_empty();
-                let predicted = op.index_only().then(|| op.clone());
+                let predicted =
+                    (op.index_only() || matches!(op, Op::Commit { .. })).then(|| op.clone());
                 let id = self.run(op);
                 if let Some(op) = predicted {
                     self.files.expect(id, &op, &self.session.link);

@@ -2074,6 +2074,245 @@ mod tests {
         settle(&mut h, |s| shows(s, "three") && !shows(s, "two"));
     }
 
+    use crate::repo::status::Side;
+
+    fn tab_mut<'a>(h: &'a mut Harness<'_, Option<Shell>>) -> &'a mut RepoTab {
+        &mut h.state_mut().as_mut().unwrap().tabs[0]
+    }
+
+    /// The added and removed lines of the diff on screen.
+    fn lines_shown(s: &Shell) -> Option<Vec<String>> {
+        let diff = tab(s).files.diff.diff.as_ref()?;
+        let lines = diff.hunks.iter().flat_map(|h| &h.lines);
+        let changed = lines.filter_map(|l| match l.kind {
+            thundergit_git::diff::LineKind::Added => Some(format!("+{}", l.text)),
+            thundergit_git::diff::LineKind::Removed => Some(format!("-{}", l.text)),
+            _ => None,
+        });
+        Some(changed.collect())
+    }
+
+    fn status_view(
+        dir: &Path,
+        path: &Path,
+        commits: usize,
+        files: usize,
+    ) -> Harness<'static, Option<Shell>> {
+        let mut h = harness(&dir.join("config"));
+        open(&mut h, path, commits);
+        settle(&mut h, |s| tab(s).status.entries.len() == files);
+        tab_mut(&mut h).view = View::Status;
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn the_open_file_is_followed_when_it_is_staged_and_unstaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "one\n"), ("b.txt", "b\n")]);
+        std::fs::write(path.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(path.join("new.txt"), "new\n").unwrap();
+        let mut h = status_view(dir.path(), &path, 2, 2);
+        for (file, line) in [("a.txt", "+two"), ("new.txt", "+new")] {
+            tab_mut(&mut h).open_in(Side::Unstaged, file);
+            settle(&mut h, |s| lines_shown(s).is_some_and(|l| l == [line]));
+            // Several times, asked before git has answered the one before.
+            for _ in 0..4 {
+                for (side, op) in [
+                    (Side::Staged, Op::Stage(vec![file.into()])),
+                    (Side::Unstaged, Op::Unstage(vec![file.into()])),
+                ] {
+                    tab_mut(&mut h).act(op);
+                    for _ in 0..3 {
+                        let shell = h.state().as_ref().unwrap();
+                        assert_eq!(tab(shell).files.selected, Some((side, file.into())));
+                        assert_eq!(lines_shown(shell).unwrap(), [line]);
+                        h.step();
+                    }
+                }
+            }
+            tab_mut(&mut h).act(Op::Stage(vec![file.into()]));
+            settle(&mut h, |s| !tab(s).busy() && !tab(s).files.diff.reading());
+            let shell = h.state().as_ref().unwrap();
+            assert!(!tab(shell).files.diff.stale);
+            assert_eq!(lines_shown(shell).unwrap(), [line]);
+            assert_eq!(
+                tab(shell).files.diff.target,
+                Some(thundergit_git::diff::DiffTarget::Staged { path: file.into() })
+            );
+        }
+    }
+
+    #[test]
+    fn staging_while_git_is_busy_shows_the_file_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        std::fs::write(path.join("a.txt"), "A\n").unwrap();
+        std::fs::write(path.join("b.txt"), "B\n").unwrap();
+        // A commit that takes long, as with a slow hook or a push.
+        std::fs::write(path.join(".git/hooks/pre-commit"), "#!/bin/sh\nsleep 4\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let hook = path.join(".git/hooks/pre-commit");
+            std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut h = status_view(dir.path(), &path, 2, 2);
+        tab_mut(&mut h).act(Op::Stage(vec!["a.txt".into()]));
+        settle(&mut h, |s| {
+            tab(s).status.staged().count() == 1 && !tab(s).busy()
+        });
+        tab_mut(&mut h).files.message = "First".into();
+        h.run_steps(2);
+        h.get_by_label(tr(i18n::COMMIT)).click();
+        settle(&mut h, |s| tab(s).busy());
+        // Again: only one commit.
+        h.get_by_label(tr(i18n::COMMIT)).click();
+        h.run_steps(3);
+        // The message of the next one, and its file, while the first is under way.
+        tab_mut(&mut h).files.message = "Second".into();
+        tab_mut(&mut h).act(Op::Stage(vec!["b.txt".into()]));
+        tab_mut(&mut h).open_in(Side::Staged, "b.txt");
+        settle(&mut h, |s| {
+            lines_shown(s).is_some_and(|l| l == ["-b", "+B"])
+        });
+        assert!(
+            tab(h.state().as_ref().unwrap()).busy(),
+            "the hook ended too soon"
+        );
+        settle(&mut h, |s| !tab(s).busy() && !tab(s).files.diff.reading());
+        let shell = h.state().as_ref().unwrap();
+        assert_eq!(tab(shell).files.message, "Second");
+        assert!(tab(shell).failure.is_none());
+        assert_eq!(tab(shell).files.shown(Side::Staged), ["b.txt"]);
+        assert_eq!(lines_shown(shell).unwrap(), ["-b", "+B"]);
+        assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]).trim(), "3");
+    }
+
+    #[test]
+    fn everything_in_the_middle_of_a_merge_leaves_the_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path(), &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        git(&path, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(path.join("a.txt"), "theirs\n").unwrap();
+        std::fs::write(path.join("b.txt"), "theirs\n").unwrap();
+        git(&path, &["commit", "-qam", "Theirs"]);
+        git(&path, &["checkout", "-q", "main"]);
+        std::fs::write(path.join("a.txt"), "ours\n").unwrap();
+        git(&path, &["commit", "-qam", "Ours"]);
+        git(&path, &["merge", "other"]);
+        let mut h = status_view(dir.path(), &path, 4, 2);
+        let settled = |s: &Shell| !tab(s).busy();
+        h.get_by_label(tr(i18n::UNSTAGE_ALL)).click();
+        settle(&mut h, |s| {
+            settled(s) && tab(s).status.staged().count() == 0
+        });
+        h.get_by_label(tr(i18n::STAGE_ALL)).click();
+        settle(&mut h, |s| {
+            settled(s) && tab(s).status.staged().count() == 1
+        });
+        assert_eq!(
+            git(&path, &["status", "--porcelain"]),
+            "UU a.txt\nM  b.txt\n"
+        );
+        assert!(path.join(".git/MERGE_HEAD").exists());
+    }
+
+    /// Hundreds of changes of every kind, from the window and from outside, without waiting: what
+    /// is shown has to end up being what git says.
+    #[test]
+    fn the_file_status_always_ends_up_as_git_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["a.txt", "[b].txt", "ñ c.txt", "d.txt", "e.txt"];
+        let files: Vec<(&str, &str)> = names.iter().map(|n| (*n, "1\n2\n3\n")).collect();
+        let path = repo(dir.path(), &files);
+        let mut h = status_view(dir.path(), &path, names.len(), 0);
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize % n
+        };
+        for round in 0..12 {
+            for step in 0..8 {
+                let name = names[random(names.len())];
+                let file = path.join(name);
+                match random(8) {
+                    0 | 1 => std::fs::write(&file, format!("1\n{round}.{step}\n3\n")).unwrap(),
+                    2 => std::fs::write(&file, "1\n2\n3\n").unwrap(),
+                    3 => drop(std::fs::remove_file(&file)),
+                    4 => drop(tab_mut(&mut h).act(Op::StageAll)),
+                    5 => drop(tab_mut(&mut h).act(Op::UnstageAll)),
+                    n => {
+                        let side = if n == 6 { Side::Staged } else { Side::Unstaged };
+                        let shown = tab(h.state().as_ref().unwrap()).files.shown(side);
+                        if !shown.is_empty() {
+                            let one = shown[random(shown.len())].clone();
+                            tab_mut(&mut h).open_in(side, &one);
+                            tab_mut(&mut h).act(match side {
+                                Side::Staged => Op::Unstage(vec![one]),
+                                Side::Unstaged => Op::Stage(vec![one]),
+                            });
+                        }
+                    }
+                }
+                h.run_steps(random(3));
+            }
+            // What git says now, in both lists.
+            let real = |cached: bool| {
+                let mut args = vec![
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                ];
+                if cached {
+                    args.push("--cached");
+                }
+                let mut names: Vec<String> = git(&path, &args).lines().map(str::to_owned).collect();
+                if !cached {
+                    let new = ["-c", "core.quotepath=false", "ls-files", "-o"];
+                    names.extend(git(&path, &new).lines().map(str::to_owned));
+                }
+                names.sort();
+                names
+            };
+            settle(&mut h, |s| !tab(s).busy());
+            let (staged, unstaged) = (real(true), real(false));
+            let shown = |s: &Shell, side: Side| {
+                let mut shown = tab(s).files.shown(side);
+                shown.sort();
+                shown
+            };
+            settle(&mut h, |s| {
+                let files = &tab(s).files;
+                shown(s, Side::Staged) == staged
+                    && shown(s, Side::Unstaged) == unstaged
+                    && !files.diff.reading()
+                    // An open file in a list always has something to show.
+                    && files.selected.as_ref().is_none_or(|(side, file)| {
+                        let mut args = vec!["diff", "-U0"];
+                        if *side == Side::Staged {
+                            args.push("--cached");
+                        }
+                        args.extend(["--", file.as_str()]);
+                        let real = git(&path, &args);
+                        let changed = real.lines().skip_while(|l| !l.starts_with("@@"));
+                        let mut real: Vec<&str> =
+                            changed.filter(|l| l.starts_with(['+', '-'])).collect();
+                        let mut now = lines_shown(s).unwrap_or_default();
+                        now.sort();
+                        real.sort_unstable();
+                        // A new file isn't in git's diff.
+                        !now.is_empty() && (real.is_empty() || now == real)
+                    })
+            });
+            assert!(tab(h.state().as_ref().unwrap()).failure.is_none());
+        }
+    }
+
     #[test]
     fn a_commit_found_with_the_filter_is_shown_among_the_others() {
         let dir = tempfile::tempdir().unwrap();

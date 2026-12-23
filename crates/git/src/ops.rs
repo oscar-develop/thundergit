@@ -431,8 +431,35 @@ impl OpContext<'_> {
     }
 }
 
+/// Longest list of paths given as arguments: Windows doesn't take more than 32,767 characters.
+const MAX_ARGS: usize = 16_000;
+
+/// The files an order works on, taken as they are written (`[id].tsx` is not a pattern). A long
+/// list goes through the standard input.
 fn with_paths(call: Call, paths: &[String]) -> Call {
-    call.arg("--").args(paths)
+    let call = call.env("GIT_LITERAL_PATHSPECS", "1");
+    if paths.iter().map(|p| p.len() + 3).sum::<usize>() <= MAX_ARGS {
+        return call.arg("--").args(paths);
+    }
+    call.args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(paths.join("\0").into_bytes())
+}
+
+/// The paths in groups that fit as arguments, for the orders that don't read them from a file.
+fn in_groups(paths: &[String]) -> Vec<&[String]> {
+    let mut groups = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, path) in paths.iter().enumerate() {
+        size += path.len() + 3;
+        if size > MAX_ARGS && i > start {
+            groups.push(&paths[start..i]);
+            (start, size) = (i, path.len() + 3);
+        }
+    }
+    if start < paths.len() {
+        groups.push(&paths[start..]);
+    }
+    groups
 }
 
 /// Runs an operation. The text returned is git's output, for the log.
@@ -461,7 +488,8 @@ pub async fn run(op: &Op, cx: &OpContext<'_>) -> Result<String, GitError> {
             let call = if unborn(cx).await {
                 cx.call(["rm", "--cached", "-r", "-q", "."])
             } else {
-                cx.call(["reset", "-q"])
+                // With a path: without it, git also forgets the merge that is under way.
+                cx.call(["reset", "-q", "--", "."])
             };
             note(cx.ok(call).await?);
         }
@@ -493,9 +521,9 @@ pub async fn run(op: &Op, cx: &OpContext<'_>) -> Result<String, GitError> {
                         .await?,
                 );
             }
-            if !untracked.is_empty() {
+            for group in in_groups(untracked) {
                 note(
-                    cx.ok(with_paths(cx.call(["clean", "-f", "-q"]), untracked))
+                    cx.ok(with_paths(cx.call(["clean", "-f", "-q"]), group))
                         .await?,
                 );
             }

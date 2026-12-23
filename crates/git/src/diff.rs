@@ -25,6 +25,11 @@ pub enum DiffTarget {
     Unstaged { path: String, untracked: bool },
     /// Index against HEAD.
     Staged { path: String },
+    /// Working tree against HEAD: what staging or unstaging the whole file will leave.
+    Head {
+        path: String,
+        old_path: Option<String>,
+    },
     /// A commit against its first parent (or nothing, for the first commit).
     Commit {
         id: Oid,
@@ -46,6 +51,7 @@ impl DiffTarget {
         match self {
             Self::Unstaged { path, .. }
             | Self::Staged { path }
+            | Self::Head { path, .. }
             | Self::Commit { path, .. }
             | Self::Range { path, .. } => path,
         }
@@ -57,11 +63,20 @@ impl DiffTarget {
         match self {
             Self::Unstaged { .. } => (Some(String::new()), None),
             Self::Staged { .. } => (Some("HEAD".into()), Some(String::new())),
+            Self::Head { .. } => (Some("HEAD".into()), None),
             Self::Commit { id, parent, .. } => {
                 (parent.map(|p| p.to_string()), Some(id.to_string()))
             }
             Self::Range { from, to, .. } => (Some(from.clone()), to.clone()),
         }
+    }
+
+    /// Whether it is about the changes not committed yet, and not about the history.
+    pub fn uncommitted(&self) -> bool {
+        matches!(
+            self,
+            Self::Unstaged { .. } | Self::Staged { .. } | Self::Head { .. }
+        )
     }
 }
 
@@ -166,6 +181,10 @@ fn args(target: &DiffTarget, options: DiffOptions) -> Vec<String> {
         }
         DiffTarget::Unstaged { path, .. } => args.extend(["--".into(), path.clone()]),
         DiffTarget::Staged { path } => args.extend(["--cached".into(), "--".into(), path.clone()]),
+        DiffTarget::Head { path, old_path } => {
+            args.extend(["-M".into(), "HEAD".into()]);
+            args.extend(paths(path, old_path));
+        }
         DiffTarget::Commit {
             id,
             parent,
@@ -215,7 +234,10 @@ pub async fn read(
     let cancel = CancellationToken::new();
     let mut bytes = Vec::new();
     let mut truncated = false;
-    let call = Call::read(args(target, options)).cancel(Some(cancel.clone()));
+    let call = Call::read(args(target, options))
+        // A name like `[id].tsx` is a file, not a pattern.
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .cancel(Some(cancel.clone()));
     let result = git
         .stream(dir, call, |chunk| {
             if truncated {

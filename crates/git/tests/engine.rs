@@ -867,6 +867,55 @@ fn remotes_fetch_pull_push_and_clone() {
 }
 
 #[test]
+fn staging_takes_the_paths_as_they_are_and_as_many_as_there_are() {
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        // Together they don't fit in a Windows command line.
+        let names: Vec<String> = (0..300).map(|i| format!("{i:0120}.txt")).collect();
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(["[id].txt", "i.txt", "old.txt"])
+        {
+            std::fs::write(p.join(name), format!("{name}\n")).unwrap();
+        }
+        sh(p, &["add", "-A"]).await;
+        sh(p, &["commit", "-qm", "First"]).await;
+        for name in names
+            .iter()
+            .map(String::as_str)
+            .chain(["[id].txt", "i.txt"])
+        {
+            std::fs::write(p.join(name), "changed\n").unwrap();
+        }
+        let staged = async || status::read(&git(), p).await.unwrap().staged().count();
+        op(p, &Op::Stage(vec!["[id].txt".into()])).await.unwrap();
+        assert_eq!(staged().await, 1);
+        op(p, &Op::Stage(names.clone())).await.unwrap();
+        assert_eq!(staged().await, 301);
+        op(p, &Op::Unstage(names.clone())).await.unwrap();
+        assert_eq!(staged().await, 1);
+        let discard = |tracked: Vec<String>, untracked| Op::Discard { tracked, untracked };
+        op(p, &discard(names.clone(), Vec::new())).await.unwrap();
+        assert_eq!(status::read(&git(), p).await.unwrap().entries.len(), 2);
+        let new: Vec<String> = names.iter().map(|n| format!("new{n}")).collect();
+        for name in &new {
+            std::fs::write(p.join(name), "new\n").unwrap();
+        }
+        op(p, &discard(Vec::new(), new)).await.unwrap();
+        assert_eq!(status::read(&git(), p).await.unwrap().entries.len(), 2);
+        // Both halves of a renamed file.
+        op(p, &Op::UnstageAll).await.unwrap();
+        sh(p, &["mv", "old.txt", "renamed.txt"]).await;
+        assert_eq!(staged().await, 1);
+        let both = vec!["renamed.txt".into(), "old.txt".into()];
+        op(p, &Op::Unstage(both)).await.unwrap();
+        assert_eq!(staged().await, 0);
+    });
+}
+
+#[test]
 fn a_file_with_only_other_line_endings_is_not_a_change() {
     use thundergit_git::status::Compared;
     runtime().block_on(async {

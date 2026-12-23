@@ -96,6 +96,8 @@ pub struct DiffView {
     pub target: Option<DiffTarget>,
     options: DiffOptions,
     req: Option<RequestId>,
+    /// What is on screen is about to be replaced: its lines can't be staged.
+    pub stale: bool,
     pub diff: Option<Arc<FileDiff>>,
     pub error: Option<String>,
     rows: Vec<Row>,
@@ -122,6 +124,7 @@ impl DiffView {
             target: None,
             options: DiffOptions::default(),
             req: None,
+            stale: false,
             diff: None,
             error: None,
             rows: Vec::new(),
@@ -157,6 +160,7 @@ impl DiffView {
         self.error = None;
         self.text_sel = None;
         self.options = options;
+        self.stale = false;
         self.req = Some(link.send(RepoCmd::Diff {
             target: target.clone(),
             options,
@@ -171,6 +175,21 @@ impl DiffView {
             let options = self.options;
             self.req = Some(link.send(RepoCmd::Diff { target, options }));
         }
+    }
+
+    /// The same file is now compared with something else (it was staged, for example). What is on
+    /// screen stays until the answer comes, but only to be read.
+    pub fn retarget(&mut self, link: &UiLink<RepoCmd, RepoEvt>, target: DiffTarget) {
+        self.stale = true;
+        self.selection.clear();
+        self.anchor = None;
+        self.target = Some(target);
+        self.reload(link);
+    }
+
+    /// Whether an answer is on its way.
+    pub fn reading(&self) -> bool {
+        self.req.is_some()
     }
 
     pub fn clear(&mut self) {
@@ -192,11 +211,13 @@ impl DiffView {
                 if self.target.as_ref() != Some(&target) {
                     return true;
                 }
+                self.stale = false;
                 self.loaded(*diff, runtime, waker, link);
                 true
             }
             Some(RepoEvt::Failed(error)) if Some(id) == self.req => {
                 self.req = None;
+                self.stale = false;
                 self.error = Some(format!("{}\n{}", tr(error.title), error.detail));
                 true
             }
@@ -243,7 +264,17 @@ impl DiffView {
     ) {
         self.error = None;
         // An image can be another one with the same diff.
-        if !diff.binary && self.diff.as_deref() == Some(&diff) {
+        if !diff.binary
+            && let Some(shown) = &mut self.diff
+            && !shown.binary
+            && shown.path == diff.path
+            && shown.hunks == diff.hunks
+            && !diff.hunks.is_empty()
+        {
+            // The same lines, maybe against another version: they keep their colours.
+            if **shown != diff {
+                *shown = Arc::new(diff);
+            }
             return;
         }
         // The lines are others: what was chosen would stage or copy something else.
