@@ -914,10 +914,13 @@ fn staging_waits_for_a_short_lock() {
             .send(RepoCmd::Run(Op::Stage(vec!["a.txt".into()])));
         let start = Instant::now();
         let mut done = None;
+        let mut released = false;
         while done.is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
-            if start.elapsed() > held {
-                let _ = std::fs::remove_file(&lock);
+            // Only once: the next lock there is git's own.
+            if !released && start.elapsed() > held {
+                std::fs::remove_file(&lock).unwrap();
+                released = true;
             }
             session.link.poll(Duration::from_millis(5), |e| {
                 if let RepoEvt::OpDone(result) = &e.body {
