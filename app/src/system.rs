@@ -5,9 +5,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use thundergit_core::UiError;
 use thundergit_core::link::Waker;
 use thundergit_core::settings::{Settings, TerminalKind};
 use tokio::sync::oneshot;
+
+use crate::chooser::{self, Answer};
+use crate::i18n::{self, tr};
 
 /// Starts a program without waiting for it. On Windows, without a console window.
 fn spawn(mut command: Command) -> std::io::Result<()> {
@@ -238,20 +242,25 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The notice for when the window to choose files can't be opened.
+pub fn no_chooser() -> UiError {
+    UiError::new(i18n::NO_FILE_CHOOSER, tr(i18n::NO_FILE_CHOOSER_HELP))
+}
+
 /// Asks for a folder without blocking the window.
 pub fn pick_folder(
     runtime: &tokio::runtime::Handle,
     waker: Waker,
     start: Option<PathBuf>,
-) -> oneshot::Receiver<Option<PathBuf>> {
+) -> oneshot::Receiver<Answer> {
     let (tx, rx) = oneshot::channel();
     runtime.spawn(async move {
         let mut dialog = rfd::AsyncFileDialog::new();
         if let Some(start) = start.filter(|s| s.is_dir()) {
             dialog = dialog.set_directory(start);
         }
-        let picked = dialog.pick_folder().await.map(|h| h.path().to_owned());
-        let _ = tx.send(picked);
+        let picked = dialog.pick_folder().await;
+        let _ = tx.send(chooser::answer(picked).await);
         waker();
     });
     rx
@@ -262,16 +271,15 @@ pub fn pick_file(
     runtime: &tokio::runtime::Handle,
     waker: Waker,
     extensions: &'static [&'static str],
-) -> oneshot::Receiver<Option<PathBuf>> {
+) -> oneshot::Receiver<Answer> {
     let (tx, rx) = oneshot::channel();
     runtime.spawn(async move {
         let picked = rfd::AsyncFileDialog::new()
             .add_filter(extensions.join(", "), extensions)
             .add_filter("*", &["*"])
             .pick_file()
-            .await
-            .map(|h| h.path().to_owned());
-        let _ = tx.send(picked);
+            .await;
+        let _ = tx.send(chooser::answer(picked).await);
         waker();
     });
     rx
@@ -283,16 +291,15 @@ pub fn save_file(
     waker: Waker,
     name: String,
     extension: &'static str,
-) -> oneshot::Receiver<Option<PathBuf>> {
+) -> oneshot::Receiver<Answer> {
     let (tx, rx) = oneshot::channel();
     runtime.spawn(async move {
         let picked = rfd::AsyncFileDialog::new()
             .set_file_name(name)
             .add_filter(extension, &[extension])
             .save_file()
-            .await
-            .map(|h| h.path().to_owned());
-        let _ = tx.send(picked);
+            .await;
+        let _ = tx.send(chooser::answer(picked).await);
         waker();
     });
     rx

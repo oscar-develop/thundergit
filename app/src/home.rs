@@ -23,6 +23,7 @@ use thundergit_git::{Git, read, status};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::chooser::Answer;
 use crate::i18n::{self, tr};
 use crate::integrations::Services;
 use crate::remote_repos::{RemoteOut, RemoteRepos};
@@ -161,7 +162,9 @@ pub struct Home {
     carry: Option<Carry<Carried>>,
     pub clone: Option<CloneForm>,
     pub init: Option<InitForm>,
-    picking: Option<(Picking, oneshot::Receiver<Option<PathBuf>>)>,
+    picking: Option<(Picking, oneshot::Receiver<Answer>)>,
+    /// It was asked for again with the window to choose still open.
+    asked_again: bool,
     scanning: Option<oneshot::Receiver<Vec<PathBuf>>>,
     found: Option<Vec<(PathBuf, bool)>>,
     pub summaries: HashMap<PathBuf, Summary>,
@@ -291,10 +294,16 @@ impl Home {
                 self.summaries.insert(path, summary);
             }
         }
+        if std::mem::take(&mut self.asked_again) {
+            out.push(HomeOut::Toast(tr(i18n::CHOOSER_OPEN).to_owned(), false));
+        }
         if let Some((kind, rx)) = &mut self.picking {
             match rx.try_recv() {
                 Ok(picked) => {
-                    match (kind, picked) {
+                    if picked.is_err() {
+                        out.push(HomeOut::Error(system::no_chooser()));
+                    }
+                    match (kind, picked.ok().flatten()) {
                         (Picking::AddExisting, Some(path)) => {
                             if read::is_repo(&path) {
                                 let root = read::workdir_of(&path).unwrap_or(path);
@@ -893,6 +902,11 @@ impl Home {
         start: Option<PathBuf>,
         kind: u8,
     ) {
+        // One at a time: only the answer of the last one would be heard.
+        if self.picking.is_some() {
+            self.asked_again = true;
+            return;
+        }
         let kind = match kind {
             0 => Picking::AddExisting,
             1 => Picking::Scan,

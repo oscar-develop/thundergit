@@ -120,6 +120,7 @@ texts! {
     CLICK_AGAIN = "Pulsa otra vez para confirmar", "Prem un altre cop per confirmar", "Click again to confirm";
     CLICK_TO_SELECT_LINES = "Clic para elegir líneas; Mayús+clic para un rango; arrastra para seleccionar texto", "Clic per triar línies; Maj+clic per a un interval; arrossega per seleccionar text", "Click to pick lines; Shift+click for a range; drag to select text";
     CLONE = "Clonar", "Clona", "Clone";
+    CHOOSER_OPEN = "Ya hay una ventana abierta para elegir", "Ja hi ha una finestra oberta per triar", "There is already a window open to choose";
     CLONE_FAILED = "No se ha podido clonar", "No s'ha pogut clonar", "The clone failed";
     CLONE_FOLDER = "Carpeta para clonar", "Carpeta per clonar", "Folder for clones";
     CLONE_REPO = "Clonar un repositorio", "Clona un repositori", "Clone a repository";
@@ -308,6 +309,8 @@ texts! {
     NOT_INITIALIZED = "Sin inicializar", "Sense inicialitzar", "Not initialized";
     NO_CHANGES = "Sin cambios", "Sense canvis", "No changes";
     NO_COMMITS = "Aún no hay commits", "Encara no hi ha commits", "No commits yet";
+    NO_FILE_CHOOSER = "No se puede abrir la ventana para elegir archivos", "No es pot obrir la finestra per triar fitxers", "The window to choose files cannot be opened";
+    NO_FILE_CHOOSER_HELP = "Al sistema le falta el programa que la muestra. En Ubuntu, Debian y WSL: sudo apt install zenity", "Al sistema li falta el programa que la mostra. A Ubuntu, Debian i WSL: sudo apt install zenity", "The system lacks the program that shows it. On Ubuntu, Debian and WSL: sudo apt install zenity";
     NO_FILE_SELECTED = "Elige un archivo para ver sus cambios", "Tria un fitxer per veure'n els canvis", "Pick a file to see its changes";
     NO_IDENTITY = "Falta tu nombre y email de git (Ajustes › Git)", "Falta el teu nom i email de git (Configuració › Git)", "Your git name and email are missing (Settings › Git)";
     NO_MATCHES = "No hay coincidencias", "No hi ha coincidències", "No matches";

@@ -30,6 +30,11 @@ use crate::watch::{Change, Watcher};
 /// waits 300 ms of quiet before it tells.
 const OWN_CHANGES: Duration = Duration::from_millis(1500);
 
+/// How many times staging is tried again if the index is locked, and how long it waits: a lock
+/// left behind by a git that crashed is still told in about a second.
+const LOCK_TRIES: u32 = 10;
+const LOCK_WAIT: Duration = Duration::from_millis(100);
+
 pub const OPEN_FAILED: Text = Text::new(
     "No se ha podido abrir el repositorio",
     "No s'ha pogut obrir el repositori",
@@ -717,7 +722,20 @@ async fn writer(
             cancel: cancel.clone(),
         };
         let index = shared.index.lock().await;
-        let work = ops::run(&op, &cx);
+        let work = async {
+            let mut tries = 0;
+            loop {
+                let result = ops::run(&op, &cx).await;
+                // Another program (an editor, a terminal) had the index for an instant. Git
+                // locks it before doing anything, so these can be repeated.
+                let locked = result.as_ref().is_err_and(GitError::index_locked);
+                if !locked || !op.index_only() || tries == LOCK_TRIES {
+                    break result;
+                }
+                tries += 1;
+                tokio::time::sleep(LOCK_WAIT).await;
+            }
+        };
         tokio::pin!(work);
         let result = loop {
             tokio::select! {

@@ -867,6 +867,74 @@ fn remotes_fetch_pull_push_and_clone() {
 }
 
 #[test]
+fn reading_a_diff_does_not_write_the_index() {
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        commit_file(p, "a.txt", "a\n", "First").await;
+        // The same content with another date: what git would like to write down.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        std::fs::write(p.join("a.txt"), "a\n").unwrap();
+        let written = || {
+            std::fs::metadata(p.join(".git/index"))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let before = written();
+        let target = DiffTarget::Unstaged {
+            path: "a.txt".into(),
+            untracked: false,
+        };
+        let diff = diff::read(&git(), p, &target, DiffOptions::default())
+            .await
+            .unwrap();
+        assert!(diff.is_empty());
+        assert_eq!(written(), before);
+    });
+}
+
+/// Another program has the index locked for a moment when the file is staged.
+#[test]
+fn staging_waits_for_a_short_lock() {
+    let rt = runtime();
+    let dir = rt.block_on(async {
+        let dir = new_repo().await;
+        commit_file(dir.path(), "a.txt", "a\n", "First").await;
+        dir
+    });
+    let p = dir.path().to_owned();
+    std::fs::write(p.join("a.txt"), "b\n").unwrap();
+    let mut session = RepoSession::start(p.clone(), Arc::new(git()), rt.handle(), Arc::new(|| {}));
+    let mut stage = |held: Duration| {
+        let lock = p.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        session
+            .link
+            .send(RepoCmd::Run(Op::Stage(vec!["a.txt".into()])));
+        let start = Instant::now();
+        let mut done = None;
+        while done.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "it never ended");
+            if start.elapsed() > held {
+                let _ = std::fs::remove_file(&lock);
+            }
+            session.link.poll(Duration::from_millis(5), |e| {
+                if let RepoEvt::OpDone(result) = &e.body {
+                    done = Some(result.as_ref().map(drop).map_err(|f| f.index_locked));
+                }
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_file(&lock);
+        done.unwrap()
+    };
+    assert_eq!(stage(Duration::from_millis(400)), Ok(()));
+    // One that stays is told, to offer removing it.
+    assert_eq!(stage(Duration::from_secs(60)), Err(true));
+}
+
+#[test]
 fn staging_takes_the_paths_as_they_are_and_as_many_as_there_are() {
     runtime().block_on(async {
         let dir = new_repo().await;

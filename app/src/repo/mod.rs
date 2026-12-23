@@ -36,6 +36,7 @@ use thundergit_git::status::Status;
 use thundergit_git::{Git, Oid, RepoCmd, RepoEvt, RepoSession, read};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
+use crate::chooser::Answer;
 use crate::i18n::{self, tr};
 use crate::theme::{self, dialog, palette};
 use crate::widgets::confirm::Confirm;
@@ -228,7 +229,7 @@ pub struct RepoTab {
     /// Operations whose failure is not shown (automatic fetch).
     quiet: HashSet<RequestId>,
     after: HashMap<RequestId, After>,
-    picking: Option<(Picked, oneshot::Receiver<Option<PathBuf>>)>,
+    picking: Option<(Picked, oneshot::Receiver<Answer>)>,
     pub open_error: Option<UiError>,
     /// The last operation that finished, with when, for the status bar.
     pub last_result: Option<(String, bool, Instant)>,
@@ -375,8 +376,11 @@ impl RepoTab {
         }
         if let Some((picked, rx)) = &mut self.picking {
             match rx.try_recv() {
-                Ok(path) => {
-                    let op = path.and_then(|output| match picked {
+                Ok(answer) => {
+                    if answer.is_err() {
+                        self.out.push(Out::Error(system::no_chooser()));
+                    }
+                    let op = answer.ok().flatten().and_then(|output| match picked {
                         Picked::Archive(rev) => Some(Op::Archive {
                             rev: rev.clone(),
                             output,
@@ -1355,6 +1359,13 @@ impl RepoTab {
             }
             Action::Copy(text) => self.files.copy = Some(text),
             Action::OpenSubmodule(path) => self.out.push(Out::OpenRepo(self.path.join(path))),
+            // One at a time: only the answer of the last one would be heard.
+            Action::SaveArchive(_) | Action::SavePatch(_) | Action::PickPatch
+                if self.picking.is_some() =>
+            {
+                self.out
+                    .push(Out::Toast(tr(i18n::CHOOSER_OPEN).to_owned(), false));
+            }
             Action::SaveArchive(rev) => {
                 let name = format!("{}-{}.zip", self.name, short(&rev));
                 let rx = system::save_file(cx.runtime, Arc::clone(cx.waker), name, "zip");

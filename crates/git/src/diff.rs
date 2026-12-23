@@ -149,7 +149,10 @@ impl FileDiff {
 
 fn args(target: &DiffTarget, options: DiffOptions) -> Vec<String> {
     let mut args = vec![
-        "diff".to_owned(),
+        // Without this it writes the index, and staging at that moment fails: it is locked.
+        "-c".to_owned(),
+        "diff.autoRefreshIndex=false".into(),
+        "diff".into(),
         "--no-ext-diff".into(),
         "--no-color".into(),
         format!("-U{}", options.context),

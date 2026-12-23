@@ -200,6 +200,10 @@ followed to the other list.
 **A state read before an operation ended is thrown away.** Refreshes and operations run at the same time; an old status
 arriving after the new one would send the files back to the list they came from. It is read again instead.
 
+**Reading a diff must not lock the index.** `git diff` writes the index to refresh its dates even with
+`GIT_OPTIONAL_LOCKS=0`, and staging at that instant failed. It runs with `diff.autoRefreshIndex=false`. Staging also tries
+again for a second when another program has the lock.
+
 **A conflict is only marked as resolved by its name.** The box, the space bar and "Stage all" leave it out: `git add` would
 take the file with its markers as good. "Unstage all" gives git a path, since without one it also forgets the merge.
 
@@ -217,6 +221,10 @@ and the others slide to their new place, so each row has an id of its own instea
 missing from `XDG_RUNTIME_DIR`, because systemd mounts that folder again on top of it, and the window didn't open. The
 variable can't be changed from inside (that is `unsafe` in Rust), so `display.rs` runs the same executable again, in the
 same process, with `WAYLAND_DISPLAY` set to the whole path in `/mnt/wslg`, or without it to use X11.
+
+**The window to choose files is checked after it fails.** On Linux it needs the desktop portal or `zenity`, and without them
+`rfd` answers the same as when the user cancels. Only then `chooser.rs` looks for both, to tell what to install. The .deb
+recommends `zenity` for systems without a desktop, such as WSL.
 
 ## Statistics
 

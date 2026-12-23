@@ -2309,7 +2309,8 @@ mod tests {
                         !now.is_empty() && (real.is_empty() || now == real)
                     })
             });
-            assert!(tab(h.state().as_ref().unwrap()).failure.is_none());
+            let failure = tab(h.state().as_ref().unwrap()).failure.as_ref();
+            assert!(failure.is_none(), "{failure:?}");
         }
     }
 

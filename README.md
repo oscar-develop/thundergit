@@ -142,7 +142,7 @@ section that explains every feature, with a search.
 
 Make the AppImage executable (file properties, or `chmod +x`) and open it; install the .deb with your software center or
 `sudo apt install ./ThunderGit-linux-x64.deb`. Saving passwords needs a secret service (GNOME Keyring, KWallet) and the file
-dialogs need `xdg-desktop-portal`; GNOME and KDE bring both.
+dialogs need `zenity` or the `xdg-desktop-portal` of your desktop; GNOME and KDE bring both. On WSL, `sudo apt install zenity`.
 
 **macOS (beta)** 11 or newer, Apple Silicon and Intel: [ThunderGit-macos-universal.dmg](https://github.com/oscar-develop/thundergit/releases/latest/download/ThunderGit-macos-universal.dmg). Drag ThunderGit to Applications, and install git if you don't have it.
 It is not notarized by Apple yet, so the first time macOS refuses to open it: go to **System Settings › Privacy & Security**
