@@ -208,9 +208,10 @@ name would be counted as one, which is rarer. `.mailmap` is not read.
 
 ## Continuous integration
 
-**The macOS job of the CI may fail without turning `main` red.** ThunderGit has a macOS build, so its tests run there too,
-but GitHub sometimes cancels that job after 15 minutes without giving it a runner. For the same reason a release draft is
-created without the .dmg, with a warning, when the macOS job doesn't finish.
+**macOS has a workflow of its own and only runs for a release.** GitHub cancels a job after 15 minutes if it has no Mac
+free, about one in four times. So the tests on macOS run when a version is tagged and not on each commit, the release
+doesn't wait for the .dmg, and `macos.yml` starts itself again until it gets a Mac and then adds the .dmg to the release,
+published or not. Until then its download link gives a 404.
 
 **Linux packages are built on Ubuntu 22.04 and macOS gets one universal .dmg.** The oldest runner gives the oldest glibc
 (2.35), which decides the distributions they run on. One .dmg for both processors is bigger, but nobody has to know which
