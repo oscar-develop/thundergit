@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chooser;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod devtools;
 #[cfg(target_os = "linux")]
 mod display;
@@ -53,6 +55,19 @@ struct Args {
 
 const USAGE: &str = "Usage: thundergit [<repository>...] [--open <repository>] [--view status|history|search] [--gallery] [--screenshot <file.png> [--click x,y | --double-click x,y | --right-click x,y | --type text | --drag x,y,x,y | --enter | --key ctrl+enter | --wait]...] [--window 1580x980] [--config-dir <folder>]";
 
+/// A path given from a terminal, which can be `.` or `../other`: it is kept in the list, so it has
+/// to mean the same from anywhere.
+fn whole_path(path: &str) -> PathBuf {
+    // On Windows `canonicalize` gives a form (`\\?\`) that other programs don't understand, and
+    // `absolute` already resolves the `..`.
+    let whole = if cfg!(windows) {
+        std::path::absolute(path)
+    } else {
+        std::fs::canonicalize(path).or_else(|_| std::path::absolute(path))
+    };
+    whole.unwrap_or_else(|_| PathBuf::from(path))
+}
+
 impl Args {
     fn parse(mut args: impl Iterator<Item = String>) -> anyhow::Result<Self> {
         let mut parsed = Self::default();
@@ -62,7 +77,7 @@ impl Args {
                     .ok_or_else(|| anyhow::anyhow!("missing value for {arg}\n{USAGE}"))
             };
             match arg.as_str() {
-                "--open" => parsed.open.push(PathBuf::from(value()?)),
+                "--open" => parsed.open.push(whole_path(&value()?)),
                 "--view" => parsed.view = Some(value()?),
                 "--gallery" => parsed.gallery = true,
                 "--screenshot" => parsed.screenshot = Some(PathBuf::from(value()?)),
@@ -87,7 +102,7 @@ impl Args {
                     println!("{USAGE}");
                     std::process::exit(0);
                 }
-                other if !other.starts_with("--") => parsed.open.push(PathBuf::from(other)),
+                other if !other.starts_with("--") => parsed.open.push(whole_path(other)),
                 _ => anyhow::bail!("unknown option: {arg}\n{USAGE}"),
             }
         }
@@ -112,10 +127,7 @@ fn portable_dir() -> Option<PathBuf> {
 /// The jobs git gives this same executable: answering a credentials question and writing the
 /// to-do list of an interactive rebase. They run without a window and exit at once.
 fn helper_mode() -> Option<i32> {
-    if let Some(code) = thundergit_git::askpass::client() {
-        return Some(code);
-    }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = arguments().skip(1).collect();
     if args.first().map(String::as_str) == Some("--sequence-editor") {
         // `--sequence-editor <prepared todo> <git's todo>`: git waits for the file to change.
         let code = match (args.get(1), args.get(2)) {
@@ -133,7 +145,13 @@ fn helper_mode() -> Option<i32> {
         };
         return Some(code);
     }
-    None
+    // After the editor: git gives both the environment this one looks at.
+    thundergit_git::askpass::client()
+}
+
+/// The command line. On Linux a path may not be valid text, and `std::env::args` would panic.
+fn arguments() -> impl Iterator<Item = String> {
+    std::env::args_os().map(|arg| arg.to_string_lossy().into_owned())
 }
 
 fn main() -> anyhow::Result<()> {
@@ -143,7 +161,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     display::ensure();
     let started = Instant::now();
-    let args = Args::parse(std::env::args().skip(1))?;
+    let args = Args::parse(arguments().skip(1))?;
     let dir = match args.config_dir.clone() {
         Some(dir) => dir,
         None => match portable_dir() {
@@ -173,6 +191,8 @@ fn main() -> anyhow::Result<()> {
         "ThunderGit",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            desktop::init(&cc.egui_ctx);
             let secrets = Arc::new(KeyringStore::new("ThunderGit"));
             let mut shell = Shell::new(&cc.egui_ctx, dir, secrets)?;
             shell.open_on_start = args.open.clone();
@@ -212,6 +232,8 @@ impl eframe::App for ThunderApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.shell.perf.record(frame.info().cpu_usage);
         self.shell.ui(ui);
+        #[cfg(target_os = "linux")]
+        desktop::ui(ui.ctx());
         if let Some(started) = self.started.take() {
             log::info!("first frame in {} ms", started.elapsed().as_millis());
         }
@@ -245,7 +267,9 @@ mod tests {
             .map(String::from),
         )
         .unwrap();
-        assert_eq!(args.open, [std::path::PathBuf::from("C:/repo")]);
+        assert_eq!(args.open, [super::whole_path("C:/repo")]);
+        let here = super::whole_path(".");
+        assert!(here.is_absolute() && here.file_name().is_some(), "{here:?}");
         assert_eq!(args.view.as_deref(), Some("history"));
         assert_eq!(args.window, Some([800.0, 600.0]));
         assert_eq!(args.steps.len(), 1);

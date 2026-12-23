@@ -156,6 +156,9 @@ impl Git {
             .args(&call.args)
             // Nothing may wait for a terminal that doesn't exist.
             .env("GIT_TERMINAL_PROMPT", "0")
+            // In English: conflicts, locks and credentials are recognized by git's own words. It
+            // is this variable and not `LC_ALL` because that one would change the encoding too.
+            .env("LANGUAGE", "en")
             .env("GIT_EDITOR", "true")
             .env("GIT_MERGE_AUTOEDIT", "no")
             .env("GIT_PAGER", "cat")

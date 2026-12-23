@@ -690,7 +690,11 @@ pub fn custom_actions(ui: &mut Ui, settings: &mut Settings) {
                     ui.label(RichText::new(tr(i18n::PROGRAM)).color(p.muted));
                     ui.add(
                         TextEdit::singleline(&mut action.program)
-                            .hint_text("C:\\tools\\script.cmd")
+                            .hint_text(if cfg!(windows) {
+                                "C:\\tools\\script.cmd"
+                            } else {
+                                "/home/me/script.sh"
+                            })
                             .desired_width(360.0),
                     );
                     ui.end_row();
@@ -762,7 +766,7 @@ pub fn run_action(
     if !action.show_output {
         let mut command = std::process::Command::new(&program);
         command.args(&args).current_dir(&dir);
-        if let Err(e) = command.spawn() {
+        if let Err(e) = crate::system::spawn(command) {
             log::warn!("custom action {} failed: {e}", action.name);
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(Err(format!("{program}: {e}")));

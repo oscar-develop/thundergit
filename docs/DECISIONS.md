@@ -226,6 +226,36 @@ same process, with `WAYLAND_DISPLAY` set to the whole path in `/mnt/wslg`, or wi
 `rfd` answers the same as when the user cancels. Only then `chooser.rs` looks for both, to tell what to install. The .deb
 recommends `zenity` for systems without a desktop, such as WSL.
 
+**Links, folders and terminals on Linux are opened by ThunderGit itself** (`desktop.rs`). egui's way needs a browser inside
+Linux and says nothing when there is none, which is the usual case in WSL. There, the programs of Windows are called; if
+nothing can open an address, it is shown so it can be copied.
+
+## Updates
+
+**Each kind of installation updates itself in its own way.** The file is always checked against the release's SHA-256
+first. The .deb goes through `apt`, so that the system keeps knowing what is installed: `pkexec` asks for the password
+and, where there is none (WSL), a terminal does with `sudo`; ThunderGit never sees it. The AppImage is written next to the
+old one and renamed over it. On macOS the .dmg is mounted, the signature of the copy is checked and the old app is only
+deleted once the new one is in its place. What can't be updated this way (.tar.gz, .msi, portable) opens the download page.
+
+**A version is only offered once its file is there.** The .dmg can take hours to arrive after the release is published; until
+`SHA256SUMS.txt` lists it, a Mac says nothing about the new version.
+
+## Other languages and systems
+
+**git always speaks English to us.** Conflicts, locks and questions about passwords are recognized by git's words, and
+`LC_ALL=C.UTF-8` is not enough: with `LANGUAGE` set, as Ubuntu does in Spanish, git still translates. So `LANGUAGE=en` too.
+
+**The watcher doesn't follow links.** A link to a big folder outside the repository would use up the watches that Linux gives
+each user. If some folder can't be watched, the rest still are, and it is only written in the log.
+
+**Not being able to read the keyring is not an error on screen.** Without a secret service, every password question would
+bring a notice; the question itself is enough. Failing to save does say so, because the user asked for it.
+
+**The editor of the rebase is looked at before the password helper.** git gives both the same environment, so ThunderGit
+run as `--sequence-editor` would take itself for a question about a password. `app/tests/helper.rs` runs the real
+executable, which the other tests don't.
+
 ## Statistics
 
 **People are joined by email or by name.** The same person often commits with two emails, or with one that has a letter

@@ -188,8 +188,11 @@ impl Service {
             }
             StorageCmd::LoadSecret(key) => match self.secrets.get(&key) {
                 Ok(value) => out.blocking_send(id, StorageEvt::Secret(key, value)),
+                // Nobody asked for it: without a keyring (WSL, a minimal desktop) the password is
+                // just asked every time. The user is told when saving one.
                 Err(e) => {
-                    out.blocking_send(id, StorageEvt::Failed(UiError::new(KEYRING_FAILED, e)))
+                    log::warn!("the keyring could not be read: {e}");
+                    out.blocking_send(id, StorageEvt::Secret(key, None))
                 }
             },
             StorageCmd::SaveSecret(key, value) => {

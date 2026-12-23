@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 /// Quiet time before telling: a save or a checkout makes many events in a row.
 const QUIET: Duration = Duration::from_millis(300);
@@ -36,8 +36,8 @@ impl Watcher {
         on_change: impl Fn(Change) + Send + 'static,
     ) -> notify::Result<Self> {
         let (tx, rx) = mpsc::channel::<PathBuf>();
-        let mut inner =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let mut inner = RecommendedWatcher::new(
+            move |event: notify::Result<notify::Event>| {
                 if let Ok(event) = event
                     && !matches!(event.kind, notify::EventKind::Access(_))
                 {
@@ -45,8 +45,19 @@ impl Watcher {
                         let _ = tx.send(path);
                     }
                 }
-            })?;
-        inner.watch(workdir, RecursiveMode::Recursive)?;
+                // For git a link is a file: what it points to isn't of the repository, and it could
+                // be half the disk.
+            },
+            Config::default().with_follow_symlinks(false),
+        )?;
+        // On Linux each folder is watched on its own. If one can't be (no permission, or the
+        // system's limit), the others still are.
+        if let Err(e) = inner.watch(workdir, RecursiveMode::Recursive) {
+            log::warn!(
+                "not everything in {} can be watched: {e}",
+                workdir.display()
+            );
+        }
         if !git_dir.starts_with(workdir) {
             inner.watch(git_dir, RecursiveMode::Recursive)?;
         }

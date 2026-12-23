@@ -183,11 +183,11 @@ pub fn default_clone_dir(settings: &Settings) -> String {
     if !settings.clone_dir.trim().is_empty() {
         return settings.clone_dir.clone();
     }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join("source").join("repos").display().to_string()
+    system::home()
+        .join("source")
+        .join("repos")
+        .display()
+        .to_string()
 }
 
 /// The folders under `root` that are repositories, without going into them.
@@ -1493,7 +1493,9 @@ impl Home {
                             form.name_edited = true;
                         }
                         let dest = PathBuf::from(form.parent.trim()).join(form.name.trim());
-                        let occupied = dest.exists()
+                        // While it clones, git is the one that fills it.
+                        let occupied = form.running.is_none()
+                            && dest.exists()
                             && std::fs::read_dir(&dest).is_ok_and(|mut d| d.next().is_some());
                         if occupied && !form.name.trim().is_empty() {
                             ui.label(

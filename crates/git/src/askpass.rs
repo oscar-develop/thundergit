@@ -132,7 +132,8 @@ async fn serve(
 pub fn client() -> Option<i32> {
     let port: u16 = std::env::var(PORT_VAR).ok()?.parse().ok()?;
     let token = std::env::var(TOKEN_VAR).ok()?;
-    let prompt = std::env::args().nth(1).unwrap_or_default();
+    let prompt = std::env::args_os().nth(1).unwrap_or_default();
+    let prompt = prompt.to_string_lossy();
     Some(match ask(port, &token, &prompt) {
         Some(answer) => {
             let mut out = std::io::stdout();

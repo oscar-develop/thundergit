@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Frame, Margin, Painter, ProgressBar, Rect, Response,
@@ -44,7 +45,7 @@ enum Updates {
     Failed(String),
     Available(Release),
     Downloading(Release, oneshot::Receiver<Result<PathBuf, String>>),
-    /// Downloaded: it is installed when ThunderGit closes.
+    /// Downloaded: ThunderGit has to close to install it, or to open it if it is installed.
     Ready(Release, PathBuf),
     InstallFailed(Release, String),
 }
@@ -112,10 +113,10 @@ impl Preferences {
 
     /// Whether this copy can install a new version by itself.
     pub fn can_install(&self) -> bool {
-        matches!(self.install, Install::Installer { .. })
+        self.install != Install::Other
     }
 
-    /// Downloads `release`'s installer; once ready, ThunderGit is asked to close.
+    /// Downloads `release` and installs it; once ready, ThunderGit is asked to close.
     pub fn install(&mut self, cx: &AppCx, release: Release) {
         if !self.can_install() {
             return;
@@ -124,16 +125,17 @@ impl Preferences {
         let download = update::download(
             &cx.runtime,
             Arc::clone(&cx.waker),
+            self.install.clone(),
             release.version.clone(),
             Arc::clone(&self.progress),
         );
         self.updates = Updates::Downloading(release, download);
     }
 
-    /// The installer to run when ThunderGit closes, with whether it is for everyone.
-    pub fn installer(&self) -> Option<(&std::path::Path, bool)> {
-        match (&self.updates, self.install) {
-            (Updates::Ready(_, path), Install::Installer { all_users }) => Some((path, all_users)),
+    /// The update to finish when ThunderGit closes: how, and with which file.
+    pub fn update_ready(&self) -> Option<(&Install, &std::path::Path)> {
+        match &self.updates {
+            Updates::Ready(_, path) => Some((&self.install, path)),
             _ => None,
         }
     }
@@ -312,6 +314,17 @@ impl Preferences {
             }
             Updates::Downloading(release, _) => {
                 ui.label(format!("{} {}", tr(i18n::NEW_VERSION), release.version));
+                if self.progress.installing.load(Ordering::Relaxed) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if self.install == Install::Deb {
+                            tr(i18n::UPDATE_PASSWORD)
+                        } else {
+                            tr(i18n::UPDATE_INSTALLING)
+                        });
+                    });
+                    return;
+                }
                 ui.label(tr(i18n::DOWNLOADING));
                 let bar = match self.progress.fraction() {
                     Some(f) => ProgressBar::new(f).show_percentage(),
@@ -417,19 +430,29 @@ fn terminal_field(ui: &mut Ui, s: &mut Settings, git_exe: &std::path::Path) {
     let p = palette(ui);
     let bash = crate::system::git_bash(git_exe);
     field(ui, tr(i18n::TERMINAL), |ui| {
-        let kinds = [
-            (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
-            (TerminalKind::GitBash, "Git Bash"),
-            (TerminalKind::WindowsTerminal, "Windows Terminal"),
-            (TerminalKind::PowerShell, "PowerShell"),
-            (TerminalKind::Cmd, "cmd"),
-            (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
-        ];
+        let kinds = if cfg!(windows) {
+            vec![
+                (TerminalKind::Auto, tr(i18n::TERMINAL_AUTO)),
+                (TerminalKind::GitBash, "Git Bash"),
+                (TerminalKind::WindowsTerminal, "Windows Terminal"),
+                (TerminalKind::PowerShell, "PowerShell"),
+                (TerminalKind::Cmd, "cmd"),
+                (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
+            ]
+        } else {
+            vec![
+                (TerminalKind::Auto, tr(i18n::TERMINAL_SYSTEM)),
+                (TerminalKind::Custom, tr(i18n::TERMINAL_CUSTOM)),
+            ]
+        };
         let shown = kinds
             .iter()
             .find(|(kind, _)| *kind == s.terminal_kind)
-            .map_or("", |(_, name)| *name);
-        let choices = kinds.map(|(kind, name)| Choice::new(kind, name));
+            .map_or(tr(i18n::TERMINAL_SYSTEM), |(_, name)| *name);
+        let choices: Vec<_> = kinds
+            .into_iter()
+            .map(|(kind, name)| Choice::new(kind, name))
+            .collect();
         Select::new(ui, "terminal", shown)
             .icon(&icons::TERMINAL)
             .width(260.0)
@@ -438,9 +461,16 @@ fn terminal_field(ui: &mut Ui, s: &mut Settings, git_exe: &std::path::Path) {
             ui.add_space(4.0);
             ui.add(
                 egui::TextEdit::singleline(&mut s.terminal)
-                    .hint_text(tr(i18n::TERMINAL_HINT))
+                    .hint_text(if cfg!(windows) {
+                        tr(i18n::TERMINAL_HINT)
+                    } else {
+                        "gnome-terminal --working-directory={dir}"
+                    })
                     .desired_width(420.0),
             );
+        }
+        if !cfg!(windows) {
+            return;
         }
         let note = match &bash {
             Some(path) => format!("Git Bash: {}", path.display()),

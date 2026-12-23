@@ -61,11 +61,7 @@ impl KeyInfo {
 
 /// The user's `~/.ssh` folder.
 pub fn ssh_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join(".ssh")
+    crate::system::home().join(".ssh")
 }
 
 /// A program of OpenSSH: Git for Windows' own copy when `git_exe` belongs to one, otherwise the

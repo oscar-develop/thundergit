@@ -52,8 +52,8 @@ pub fn count(value: usize, one: Text, many: Text) -> String {
 }
 
 macro_rules! texts {
-    ($($name:ident = $es:literal, $ca:literal, $en:literal;)*) => {
-        $(pub const $name: Text = Text::new($es, $ca, $en);)*
+    ($($(#[$attr:meta])* $name:ident = $es:literal, $ca:literal, $en:literal;)*) => {
+        $($(#[$attr])* pub const $name: Text = Text::new($es, $ca, $en);)*
     };
 }
 
@@ -503,6 +503,15 @@ texts! {
     UNSTAGE_HUNK = "Quitar el bloque", "Treu el bloc", "Unstage hunk";
     UNSTAGE_LINES = "Quitar las líneas", "Treu les línies", "Unstage lines";
     UPDATES = "Versiones", "Versions", "Updates";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NOTHING_TO_OPEN_WITH = "No hay ningún programa para abrirlo", "No hi ha cap programa per obrir-ho", "There is no program to open it with";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    OPEN_FAILED_HELP = "El sistema no tiene con qué abrirlo. Puedes copiar la dirección y abrirla tú.", "El sistema no té amb què obrir-ho. Pots copiar l'adreça i obrir-la tu.", "The system has nothing to open it with. You can copy the address and open it yourself.";
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    OPEN_FAILED_OUTSIDE = "No se ha podido abrir", "No s'ha pogut obrir", "It could not be opened";
+    UPDATE_ENTER = "No se ha podido instalar. Pulsa Intro para cerrar.", "No s'ha pogut instal·lar. Prem Retorn per tancar.", "It could not be installed. Press Enter to close.";
+    UPDATE_NOT_ALLOWED = "No se ha llegado a instalar. Vuelve a intentarlo, o hazlo tú en una terminal.", "No s'ha arribat a instal·lar. Torna-ho a provar, o fes-ho tu en un terminal.", "It was not installed. Try again, or do it yourself in a terminal.";
+    UPDATE_PASSWORD = "Escribe tu contraseña en la ventana que se ha abierto para instalarla.", "Escriu la teva contrasenya a la finestra que s'ha obert per instal·lar-la.", "Type your password in the window that has opened to install it.";
     UPDATE_DOWNLOAD = "Descargar", "Descarrega", "Download";
     UPDATE_FAILED = "No se ha podido actualizar", "No s'ha pogut actualitzar", "Could not update";
     UPDATE_INSTALLING = "Instalando: ThunderGit se cerrará y volverá a abrirse", "Instal·lant: ThunderGit es tancarà i es tornarà a obrir", "Installing: ThunderGit will close and open again";
@@ -591,6 +600,7 @@ texts! {
     SHOW_OUTPUT = "Esperar y mostrar lo que escribe", "Esperar i mostrar el que escriu", "Wait and show what it writes";
     ADD_ACTION = "Añadir acción", "Afegir acció", "Add action";
     NEW_ACTION = "Acción nueva", "Acció nova", "New action";
+    TERMINAL_SYSTEM = "El del sistema", "El del sistema", "The system's";
     TERMINAL_AUTO = "Automático (Git Bash si está)", "Automàtic (Git Bash si hi és)", "Automatic (Git Bash if present)";
     TERMINAL_CUSTOM = "Otro", "Un altre", "Other";
     NO_GIT_BASH = "No se encuentra Git Bash: se usará la terminal de Windows.", "No es troba Git Bash: es farà servir el terminal de Windows.", "Git Bash was not found: the Windows terminal is used.";
