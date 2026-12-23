@@ -320,6 +320,7 @@ texts! {
     ONTO = "sobre", "sobre", "onto";
     ONTO_THIS = "sobre este commit", "sobre aquest commit", "onto this commit";
     OPEN = "Abrir", "Obre", "Open";
+    ONLY_WHITESPACE = "Sin cambios al ignorar los espacios", "Sense canvis si s'ignoren els espais", "No changes when ignoring whitespace";
     OPEN_CONFLICT_EDITOR = "Abrir el editor de conflictos", "Obre l'editor de conflictes", "Open the conflict editor";
     OPEN_FILE = "Abrir el archivo", "Obre el fitxer", "Open file";
     OPEN_WITH = "Abrir con…", "Obre amb…", "Open with…";

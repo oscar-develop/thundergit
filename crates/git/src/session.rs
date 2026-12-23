@@ -22,7 +22,7 @@ use crate::ops::{self, Op, OpContext};
 use crate::progress::Progress;
 use crate::read;
 use crate::stats::{self, Stats};
-use crate::status::{self, Status};
+use crate::status::{self, Compared, Status};
 use crate::watch::{Change, Watcher};
 
 /// How long after one of our operations the changes in `.git` are taken as its own: the watcher
@@ -147,6 +147,8 @@ struct Shared {
     /// Whether one of our operations is running, and when the last one ended: the changes it
     /// makes inside `.git` are already refreshed by the write queue, so the watcher skips them.
     own_write: Mutex<(bool, Option<Instant>)>,
+    /// Taken by whoever writes in the index: an operation, or `read_status` if nobody has it.
+    index: tokio::sync::Mutex<Compared>,
 }
 
 impl Shared {
@@ -215,6 +217,7 @@ impl RepoSession {
             git_dir: Mutex::new(path.join(".git")),
             op_cancel: Mutex::new(None),
             own_write: Mutex::new((false, None)),
+            index: tokio::sync::Mutex::default(),
         });
         runtime.spawn(run(worker, shared, stop.clone()));
         Self {
@@ -451,10 +454,32 @@ async fn run(
     stop.cancel();
 }
 
+/// The status, without the files that git gives as changed and aren't (`status::settle`).
+async fn read_status(shared: &Shared) -> Result<Status, GitError> {
+    let status = status::read(&shared.git, &shared.path).await?;
+    // Never in the way of an operation, ours or from outside.
+    let Ok(mut compared) = shared.index.try_lock() else {
+        return Ok(status);
+    };
+    let git_dir = shared.git_dir();
+    let busy = ["index.lock", "rebase-merge", "rebase-apply", "sequencer"];
+    if busy.iter().any(|name| git_dir.join(name).exists()) {
+        return Ok(status);
+    }
+    match status::settle(&shared.git, &shared.path, &status, &mut compared).await {
+        Ok(false) => Ok(status),
+        Ok(true) => status::read(&shared.git, &shared.path).await,
+        Err(e) => {
+            ::log::warn!("files changed only in their line endings: {e}");
+            Ok(status)
+        }
+    }
+}
+
 /// Reads everything the window shows about the repository's state.
 async fn refresh(shared: &Arc<Shared>) {
     let id = RequestId::UNSOLICITED;
-    let status = match status::read(&shared.git, &shared.path).await {
+    let status = match read_status(shared).await {
         Ok(status) => status,
         Err(e) => {
             shared.emit(id, RepoEvt::Failed(e.ui(READ_FAILED))).await;
@@ -503,7 +528,7 @@ async fn refresh(shared: &Arc<Shared>) {
 /// Reads only the status and what depends on it, after an operation that only touched the index.
 async fn refresh_status(shared: &Arc<Shared>) {
     let id = RequestId::UNSOLICITED;
-    let status = match status::read(&shared.git, &shared.path).await {
+    let status = match read_status(shared).await {
         Ok(status) => status,
         Err(e) => {
             shared.emit(id, RepoEvt::Failed(e.ui(READ_FAILED))).await;
@@ -634,6 +659,7 @@ async fn writer(
             progress: Some(progress),
             cancel: cancel.clone(),
         };
+        let index = shared.index.lock().await;
         let work = ops::run(&op, &cx);
         tokio::pin!(work);
         let result = loop {
@@ -644,6 +670,7 @@ async fn writer(
                 }
             }
         };
+        drop(index);
         *shared
             .op_cancel
             .lock()

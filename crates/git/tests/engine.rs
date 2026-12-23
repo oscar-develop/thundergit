@@ -866,6 +866,45 @@ fn remotes_fetch_pull_push_and_clone() {
     });
 }
 
+#[test]
+fn a_file_with_only_other_line_endings_is_not_a_change() {
+    use thundergit_git::status::Compared;
+    runtime().block_on(async {
+        let dir = new_repo().await;
+        let p = dir.path();
+        sh(p, &["config", "core.autocrlf", "true"]).await;
+        for name in ["back.txt", "both.txt", "real ñ.txt"] {
+            commit_file(p, name, "a\r\nb\r\n", name).await;
+        }
+        std::fs::write(p.join("both.txt"), "staged\r\n").unwrap();
+        sh(p, &["add", "both.txt"]).await;
+        std::fs::write(p.join("both.txt"), "staged\n").unwrap();
+        std::fs::write(p.join("back.txt"), "a\nb\n").unwrap();
+        std::fs::write(p.join("real ñ.txt"), "a\nc\n").unwrap();
+
+        let unstaged = |st: &status::Status| -> Vec<String> {
+            st.unstaged().map(|e| e.path.clone()).collect()
+        };
+        let st = status::read(&git(), p).await.unwrap();
+        assert_eq!(unstaged(&st), ["back.txt", "both.txt", "real ñ.txt"]);
+        let mut compared = Compared::default();
+        assert!(status::settle(&git(), p, &st, &mut compared).await.unwrap());
+        let st = status::read(&git(), p).await.unwrap();
+        assert_eq!(unstaged(&st), ["real ñ.txt"]);
+        // Nothing was staged or lost, on disk or in the index.
+        let staged: Vec<_> = st.staged().map(|e| e.path.as_str()).collect();
+        assert_eq!(staged, ["both.txt"]);
+        assert_eq!(sh(p, &["show", ":both.txt"]).await, "staged\n");
+        assert_eq!(std::fs::read(p.join("back.txt")).unwrap(), b"a\nb\n");
+        assert!(!status::settle(&git(), p, &st, &mut compared).await.unwrap());
+        // The same size as before, but another content.
+        std::fs::write(p.join("real ñ.txt"), "a\nb\n").unwrap();
+        let st = status::read(&git(), p).await.unwrap();
+        assert!(status::settle(&git(), p, &st, &mut compared).await.unwrap());
+        assert!(unstaged(&status::read(&git(), p).await.unwrap()).is_empty());
+    });
+}
+
 /// The session as the window uses it: commands in, events out, never blocking.
 #[test]
 fn a_session_refreshes_by_itself() {
@@ -919,6 +958,19 @@ fn a_session_refreshes_by_itself() {
         author: None,
     }));
     wait_for(&mut session, &|e| matches!(e, RepoEvt::OpDone(Ok(_))));
+    // A file that goes back to what it was, with other line endings, stops being a change.
+    std::fs::write(p.join(".gitattributes"), "a.txt text\n").unwrap();
+    std::fs::write(p.join("a.txt"), "changed\n").unwrap();
+    let listed = |s: &status::Status| s.entries.iter().any(|e| e.path == "a.txt");
+    wait_for(
+        &mut session,
+        &|e| matches!(e, RepoEvt::Status(s) if listed(s)),
+    );
+    std::fs::write(p.join("a.txt"), "a\r\n").unwrap();
+    wait_for(
+        &mut session,
+        &|e| matches!(e, RepoEvt::Status(s) if !listed(s)),
+    );
     // A failure carries git's own words.
     session
         .link

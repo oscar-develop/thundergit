@@ -16,6 +16,12 @@ fsmonitor, untracked cache, sparse checkout and submodule settings, and it is al
 re-implementing it would add risk for no gain. The same applies to `git diff` (rename detection, `diff.*`
 configuration, textconv) and `git blame`.
 
+**A file that only changed its line endings is not listed, and its index entry is written again.** With
+`core.autocrlf`, git gives a file as changed if its size is another one, even when its content for git is the same: an
+empty diff, nothing to commit, and still "your local changes would be overwritten" on a checkout. Hiding it would hide
+the reason of that error, so the entry is replaced with the same content and git then sees it clean. It is the only
+write that nobody asks for: it doesn't touch the file, stages nothing and is skipped during an operation or a rebase.
+
 **gix is reopened for every read.** A `gix::Repository` caches the ref and object state it saw when it was opened. The
 session reopens it per request (a few hundred microseconds) so that a read after a write, or after a change made
 outside ThunderGit, never sees stale data.

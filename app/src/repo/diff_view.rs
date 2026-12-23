@@ -444,6 +444,8 @@ impl DiffView {
         if diff.is_empty() {
             let text = if diff.header.iter().any(|h| h.starts_with("old mode")) {
                 tr(i18n::MODE_CHANGED)
+            } else if self.options.ignore_whitespace {
+                tr(i18n::ONLY_WHITESPACE)
             } else {
                 tr(i18n::NO_CHANGES)
             };

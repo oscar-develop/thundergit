@@ -1,7 +1,9 @@
 //! The working tree and the index: `git status --porcelain=v2`, the format git keeps stable for
 //! programs. It honours the user's fsmonitor, untracked cache and sparse checkouts.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::SystemTime;
 
 use crate::cli::{Call, Git};
 use crate::error::GitError;
@@ -40,7 +42,25 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub stashes: u32,
+    /// What the index has of the files changed in the working tree, for `settle`.
+    indexed: Vec<Indexed>,
 }
+
+/// A file of the index: its mode and the id of its content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Indexed {
+    path: String,
+    mode: String,
+    id: String,
+}
+
+/// The files already found to be really changed, with their size, date and id in the index: they
+/// aren't compared again until something of that is different.
+#[derive(Debug, Default)]
+pub struct Compared(HashMap<String, (u64, SystemTime, String)>);
+
+/// Bigger files are not compared: reading them on each change would be noticed.
+const MAX_COMPARED: u64 = 8 * 1024 * 1024;
 
 impl Status {
     pub fn staged(&self) -> impl Iterator<Item = &StatusEntry> {
@@ -76,6 +96,75 @@ pub async fn read(git: &Git, dir: &Path) -> Result<Status, GitError> {
         )
         .await?;
     Ok(parse(&output.stdout))
+}
+
+/// Git gives a file as changed when its size is not the one it had, without looking further. If
+/// it went back to what it was but with other line endings (`core.autocrlf`), there is no change
+/// to show or commit, and yet git refuses to switch branches because of it.
+///
+/// Looks for those files and writes their entry in the index again with the same content, so that
+/// git compares them for real. The file isn't touched and nothing is staged. Returns whether
+/// there was any: then the status has to be read again.
+pub async fn settle(
+    git: &Git,
+    dir: &Path,
+    status: &Status,
+    compared: &mut Compared,
+) -> Result<bool, GitError> {
+    let mut seen = HashMap::new();
+    let mut asked = Vec::new();
+    for file in &status.indexed {
+        let Ok(meta) = tokio::fs::symlink_metadata(dir.join(&file.path)).await else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_COMPARED {
+            continue;
+        }
+        let now = (meta.len(), modified, file.id.clone());
+        if compared.0.get(&file.path) != Some(&now) {
+            asked.push(file);
+        }
+        seen.insert(file.path.clone(), now);
+    }
+    if asked.is_empty() {
+        compared.0 = seen;
+        return Ok(false);
+    }
+    let mut paths = String::new();
+    for file in &asked {
+        paths.push_str(&file.path);
+        paths.push('\n');
+    }
+    // With the path, git applies the same conversions as when staging.
+    let output = git
+        .ok(
+            dir,
+            Call::read(["hash-object", "--stdin-paths"]).stdin(paths),
+        )
+        .await?;
+    compared.0 = seen;
+    let ids = output.stdout_text();
+    let mut entries = String::new();
+    for (file, id) in asked.iter().zip(ids.lines()) {
+        if file.id == id {
+            entries.push_str(&format!("{} {}\t{}\0", file.mode, file.id, file.path));
+        }
+    }
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    git.ok(
+        dir,
+        Call::new(["update-index", "-z", "--index-info"]).stdin(entries),
+    )
+    .await?;
+    // Leaves the new size and date written. It ends with an error if other files have changes.
+    git.run(dir, Call::new(["update-index", "-q", "--refresh"]))
+        .await?;
+    Ok(true)
 }
 
 fn kind(c: u8) -> Option<ChangeKind> {
@@ -121,7 +210,25 @@ pub fn parse(bytes: &[u8]) -> Status {
                 let _ = split.next();
                 let xy = split.next().unwrap_or("..").as_bytes();
                 let sub = split.next().unwrap_or("N...");
+                let _ = split.next();
+                let (mode, on_disk) = (split.next(), split.next());
+                let _ = split.next();
+                let id = split.next();
                 let path = split.last().unwrap_or_default().to_owned();
+                if let (Some(mode), Some(id)) = (mode, id)
+                    && xy.get(1) == Some(&b'M')
+                    && Some(mode) == on_disk
+                    && mode.starts_with("100")
+                    // They are asked one per line, and git reads quotes as an escaped path.
+                    && !path.contains('\n')
+                    && !path.starts_with('"')
+                {
+                    status.indexed.push(Indexed {
+                        path: path.clone(),
+                        mode: mode.to_owned(),
+                        id: id.to_owned(),
+                    });
+                }
                 let old_path = if kind_char == b'2' {
                     fields.next().map(str::to_owned)
                 } else {
