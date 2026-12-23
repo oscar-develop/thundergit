@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod devtools;
+#[cfg(target_os = "linux")]
+mod display;
 mod gallery;
 mod help;
 mod highlight;
@@ -137,6 +139,8 @@ fn main() -> anyhow::Result<()> {
     if let Some(code) = helper_mode() {
         std::process::exit(code);
     }
+    #[cfg(target_os = "linux")]
+    display::ensure();
     let started = Instant::now();
     let args = Args::parse(std::env::args().skip(1))?;
     let dir = match args.config_dir.clone() {

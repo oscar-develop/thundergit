@@ -124,17 +124,17 @@ const TOPICS: &[Topic] = &[
              - Las barras son los commits de cada día del mes, o de cada mes del año; con las flechas cambias de periodo.\n\
              - También los verás por día de la semana y por hora, según el reloj de quien hizo el commit.\n\
              - La tabla tiene los commits de cada persona, el primero y el último. Con el selector de arriba, o con un clic en alguien, todas las gráficas pasan a ser solo de esa persona.\n\
-             - Los correos distintos con el mismo nombre se cuentan como la misma persona.",
+             - Una persona es un correo, aunque cambie de nombre. También se juntan los correos distintos con el mismo nombre y los que solo tienen una errata en el dominio.",
             "Qui ha fet commits i quan, en totes les branques o només en l'actual.\n\
              - Les barres són els commits de cada dia del mes, o de cada mes de l'any; amb les fletxes canvies de període.\n\
              - També els veuràs per dia de la setmana i per hora, segons el rellotge de qui va fer el commit.\n\
              - La taula té els commits de cada persona, el primer i l'últim. Amb el selector de dalt, o amb un clic en algú, totes les gràfiques passen a ser només d'aquella persona.\n\
-             - Els correus diferents amb el mateix nom es compten com la mateixa persona.",
+             - Una persona és un correu, encara que canviï de nom. També s'ajunten els correus diferents amb el mateix nom i els que només tenen una errada al domini.",
             "Who committed and when, in every branch or only in the current one.\n\
              - The bars are the commits of each day of the month, or of each month of the year; the arrows change the period.\n\
              - They are also shown by day of the week and by hour, by the clock of whoever committed.\n\
              - The table has each person's commits, the first and the last. With the selector at the top, or a click on someone, every chart becomes only theirs.\n\
-             - Different emails with the same name are counted as the same person.",
+             - A person is an email, even if their name changes. Different emails with the same name are joined too, and those with just a slip in the domain.",
         ),
     ),
     topic(

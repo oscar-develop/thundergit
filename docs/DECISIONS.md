@@ -194,10 +194,18 @@ arranged go at the end, by name, and repositories without a folder are always on
 **Dragging is painted by the list, not by egui's drag and drop.** The row leaves the list and follows the mouse as a card,
 and the others slide to their new place, so each row has an id of its own instead of an automatic one.
 
+## WSL
+
+**The program starts itself again when the screen is not where the environment says.** In WSL the Wayland socket can be
+missing from `XDG_RUNTIME_DIR`, because systemd mounts that folder again on top of it, and the window didn't open. The
+variable can't be changed from inside (that is `unsafe` in Rust), so `display.rs` runs the same executable again, in the
+same process, with `WAYLAND_DISPLAY` set to the whole path in `/mnt/wslg`, or without it to use X11.
+
 ## Statistics
 
-**People are joined by email or by name.** The same person often commits with two emails. Two people with exactly the same
-name would be counted as one, which is rarer. `.mailmap` is not read.
+**People are joined by email or by name.** The same person often commits with two emails, or with one that has a letter
+wrong in its domain (`company.com`, `copmany.com`), which counts as the same if what goes before the @ is equal. Two
+people with exactly the same name would be counted as one, which is rarer. `.mailmap` is not read.
 
 **The day and hour are the author's.** A commit made at 23:00 in another country counts at 23:00.
 
