@@ -41,6 +41,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.TAG }}
+      # Run by hand or as a retry, the tests are the ones of the branch: a test that was wrong can be
+      # corrected without a new version. The app is always built from the tag.
+      - name: Tests of the branch
+        if: inputs.tag
+        run: |
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout "$GITHUB_SHA" -- crates/git/tests app/tests
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
