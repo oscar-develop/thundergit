@@ -3,7 +3,7 @@ resolver = "3"
 members = ["app", "crates/core", "crates/git"]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 rust-version = "1.96"
 publish = false
@@ -38,6 +38,7 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
 jiff = "1"
 keyring = "4"
+secret-service = { version = "5.2", default-features = false }
 log = "0.4"
 notify = "9"
 # Native file dialogs. On Linux, through the desktop portal (no GTK).

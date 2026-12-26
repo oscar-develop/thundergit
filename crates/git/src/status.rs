@@ -98,6 +98,8 @@ pub async fn read(git: &Git, dir: &Path) -> Result<Status, GitError> {
     Ok(parse(&output.stdout))
 }
 
+const JUST_WRITTEN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Git gives a file as changed when its size is not the one it had, without looking further. If
 /// it went back to what it was but with other line endings (`core.autocrlf`), there is no change
 /// to show or commit, and yet git refuses to switch branches because of it.
@@ -126,6 +128,11 @@ pub async fn settle(
         let now = (meta.len(), modified, file.id.clone());
         if compared.0.get(&file.path) != Some(&now) {
             asked.push(file);
+        }
+        // Just written, it could change again with the same size and date: on WSL the clock of the
+        // files moves every 10 ms. It is looked at again the next time.
+        if modified.elapsed().is_ok_and(|age| age < JUST_WRITTEN) {
+            continue;
         }
         seen.insert(file.path.clone(), now);
     }
